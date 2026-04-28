@@ -2,7 +2,7 @@ import './globals.css';
 import { Toaster } from '@/components/ui/sonner';
 
 export const metadata = {
-  title: 'MMR-Medic — Diagnose your ruined LP',
+  title: 'MMR-Medic - Diagnose your LP',
   description: 'AI-powered League of Legends MMR diagnostics. Fix your +18/-22 LP gains with data-driven coaching.',
 };
 

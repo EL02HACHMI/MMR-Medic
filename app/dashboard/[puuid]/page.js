@@ -6,15 +6,15 @@ import {
 } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Progress } from '@/components/ui/progress';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from '@/components/ui/table';
 import {
-  ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid,
+  ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid, BarChart, Bar, AreaChart, Area, ReferenceLine,
   RadialBarChart, RadialBar, PolarAngleAxis,
 } from 'recharts';
-import { ArrowLeft, Brain, ShieldAlert, Target, Stethoscope, Loader2, Sparkles, TrendingUp, TrendingDown, Skull } from 'lucide-react';
+import { ArrowLeft, Brain, ShieldAlert, Target, Stethoscope, Loader2, Sparkles, TrendingDown, Trophy, AlertTriangle, Swords, Activity, Eye, Flag, Skull, Users, Coins, LineChart as LineChartIcon } from 'lucide-react';
 import { toast } from 'sonner';
 
 function labelColor(color) {
@@ -33,6 +33,13 @@ function gaugeColor(score) {
   return '#f43f5e';
 }
 
+function impactColor(score) {
+  if (score >= 70) return 'text-emerald-400 border-emerald-500/30 bg-emerald-500/10';
+  if (score >= 50) return 'text-cyan-300 border-cyan-500/30 bg-cyan-500/10';
+  if (score >= 36) return 'text-amber-400 border-amber-500/30 bg-amber-500/10';
+  return 'text-rose-400 border-rose-500/30 bg-rose-500/10';
+}
+
 export default function Dashboard() {
   const { puuid } = useParams();
   const router = useRouter();
@@ -40,19 +47,26 @@ export default function Dashboard() {
   const [loading, setLoading] = useState(true);
   const [coaching, setCoaching] = useState(null);
   const [coachLoading, setCoachLoading] = useState(false);
+  const [selectedMatchId, setSelectedMatchId] = useState(null);
+  const [gameReview, setGameReview] = useState(null);
+  const [gameReviewLoading, setGameReviewLoading] = useState(false);
 
   useEffect(() => {
     const cached = sessionStorage.getItem(`mmr:${puuid}`);
     if (cached) {
-      setData(JSON.parse(cached));
-      setLoading(false);
-      return;
+      try {
+        setData(JSON.parse(cached));
+        setLoading(false);
+        return;
+      } catch {
+        sessionStorage.removeItem(`mmr:${puuid}`);
+      }
     }
     fetch(`/api/profile/${puuid}`)
       .then(r => r.ok ? r.json() : Promise.reject())
       .then(d => { setData(d); setLoading(false); })
       .catch(() => { setLoading(false); toast.error('Profile not found - search again'); router.push('/'); });
-  }, [puuid]);
+  }, [puuid, router]);
 
   async function getCoaching() {
     setCoachLoading(true);
@@ -60,18 +74,49 @@ export default function Dashboard() {
       const res = await fetch('/api/coach', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ puuid }),
+        body: JSON.stringify({ puuid, profile: data }),
       });
       const d = await res.json();
-      if (d.coaching?.error) {
-        toast.error('AI coach: ' + d.coaching.error);
+      if (!res.ok || d.coaching?.error) {
+        toast.error(d.message || d.coaching?.message || d.coaching?.error || d.error || 'Coach failed');
       } else {
         setCoaching(d.coaching);
+        if (d.coaching?.source === 'local_fallback') {
+          toast.info('Using local prescription until EMERGENT_LLM_KEY is configured.');
+        }
       }
     } catch (e) {
       toast.error('Coach failed');
+    } finally {
+      setCoachLoading(false);
     }
-    setCoachLoading(false);
+  }
+
+  async function analyzeSelectedGame() {
+    if (!selectedMatchId) return;
+    setGameReviewLoading(true);
+    try {
+      const res = await fetch('/api/game-review', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          puuid,
+          matchId: selectedMatchId,
+          platform: data.platform || data.region,
+          profile: data,
+        }),
+      });
+      const review = await res.json();
+      if (!res.ok) {
+        toast.error(review.message || review.error || 'Game review failed');
+      } else {
+        setGameReview(review);
+      }
+    } catch {
+      toast.error('Game review failed');
+    } finally {
+      setGameReviewLoading(false);
+    }
   }
 
   if (loading) {
@@ -88,8 +133,10 @@ export default function Dashboard() {
     );
   }
 
-  const { account, soloEntry, mmr, matchStats = [], champPool = [] } = data;
+  const { soloEntry, mmr, matchStats = [], matchImpacts = [], champPool = [] } = data;
+  const account = data.account || { gameName: data.gameName, tagLine: data.tagLine };
   const gaugeData = [{ name: 'health', value: mmr?.score ?? 0, fill: gaugeColor(mmr?.score) }];
+  const selectedImpact = matchImpacts.find(m => m.matchId === selectedMatchId) || null;
 
   // Trend chart: reverse to oldest first
   const trend = [...matchStats].reverse().map((m, i) => ({
@@ -121,7 +168,7 @@ export default function Dashboard() {
           <div className="mt-2 flex flex-wrap items-center gap-2">
             {soloEntry ? (
               <Badge variant="outline" className="border-cyan-500/30 bg-cyan-500/10 text-cyan-300">
-                {soloEntry.tier} {soloEntry.rank} • {soloEntry.leaguePoints} LP
+                {soloEntry.tier} {soloEntry.rank} - {soloEntry.leaguePoints} LP
               </Badge>
             ) : (
               <Badge variant="outline">Unranked Solo/Duo</Badge>
@@ -152,7 +199,7 @@ export default function Dashboard() {
                   </RadialBarChart>
                 </ResponsiveContainer>
                 <div className="absolute inset-0 flex flex-col items-center justify-center">
-                  <div className="text-5xl font-bold" style={{ color: gaugeColor(mmr?.score) }}>{mmr?.score ?? '—'}</div>
+                  <div className="text-5xl font-bold" style={{ color: gaugeColor(mmr?.score) }}>{mmr?.score ?? '-'}</div>
                   <div className="text-xs text-slate-400">/ 100</div>
                 </div>
               </div>
@@ -164,7 +211,7 @@ export default function Dashboard() {
                 <div className="mt-4 border-t border-white/5 pt-4">
                   <div className="mb-2 text-xs font-semibold uppercase text-slate-500">Red Flags</div>
                   <ul className="space-y-1 text-sm text-slate-400">
-                    {mmr.signals.map((s, i) => <li key={i}>• {s}</li>)}
+                    {mmr.signals.map((s, i) => <li key={i}>- {s}</li>)}
                   </ul>
                 </div>
               )}
@@ -180,9 +227,9 @@ export default function Dashboard() {
             <CardContent>
               <div className="mb-6 grid grid-cols-2 gap-4 md:grid-cols-4">
                 <Stat label="Winrate" value={`${((mmr?.recentWinrate || 0) * 100).toFixed(0)}%`} />
-                <Stat label="Avg KDA" value={mmr?.avgKda?.toFixed(2) ?? '—'} />
-                <Stat label="Avg CS/min" value={mmr?.avgCsPerMin?.toFixed(1) ?? '—'} />
-                <Stat label="Streak" value={mmr?.streak > 0 ? `W${mmr.streak}` : mmr?.streak < 0 ? `L${Math.abs(mmr.streak)}` : '—'} color={mmr?.streak > 0 ? 'green' : mmr?.streak < 0 ? 'red' : 'gray'} />
+                <Stat label="Avg KDA" value={mmr?.avgKda?.toFixed(2) ?? '-'} />
+                <Stat label="Avg CS/min" value={mmr?.avgCsPerMin?.toFixed(1) ?? '-'} />
+                <Stat label="Streak" value={mmr?.streak > 0 ? `W${mmr.streak}` : mmr?.streak < 0 ? `L${Math.abs(mmr.streak)}` : '-'} color={mmr?.streak > 0 ? 'green' : mmr?.streak < 0 ? 'red' : 'gray'} />
               </div>
               <div className="h-64">
                 <ResponsiveContainer width="100%" height="100%">
@@ -199,15 +246,15 @@ export default function Dashboard() {
             </CardContent>
           </Card>
 
-          {/* AI Prescription */}
+          {/* Prescription */}
           <Card className="border-cyan-500/30 bg-gradient-to-br from-cyan-950/40 to-slate-900/50 lg:col-span-3">
             <CardHeader>
               <div className="flex items-center justify-between">
                 <div>
                   <CardTitle className="flex items-center gap-2">
-                    <Brain className="h-5 w-5 text-cyan-400" /> The AI Prescription
+                    <Brain className="h-5 w-5 text-cyan-400" /> The Prescription
                   </CardTitle>
-                  <CardDescription>GPT-5 reads your stats and prescribes the fix</CardDescription>
+                  <CardDescription>Uses GPT-5 when configured, with a local stats-based fallback</CardDescription>
                 </div>
                 {!coaching && (
                   <Button onClick={getCoaching} disabled={coachLoading} className="gap-2 bg-gradient-to-r from-cyan-500 to-blue-600">
@@ -267,9 +314,30 @@ export default function Dashboard() {
             )}
             {!coaching && !coachLoading && (
               <CardContent>
-                <p className="text-sm text-slate-400">Click "Generate Prescription" to get your personalized AI coaching plan based on the last {matchStats.length} games.</p>
+                <p className="text-sm text-slate-400">Click "Generate Prescription" to get your personalized coaching plan based on the last {matchStats.length} games.</p>
               </CardContent>
             )}
+          </Card>
+
+          {/* Carry / Int Review */}
+          <Card className="border-white/10 bg-slate-900/50 lg:col-span-3">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <Swords className="h-5 w-5 text-cyan-400" /> Who Carried / Who Inted
+              </CardTitle>
+              <CardDescription>Impact score per match from KDA, KP, damage share, gold share, CS, vision, objectives, and deaths</CardDescription>
+            </CardHeader>
+            <CardContent>
+              {matchImpacts.length > 0 ? (
+                <div className="grid gap-4 xl:grid-cols-2">
+                  {matchImpacts.slice(0, 6).map(impact => (
+                    <ImpactReview key={impact.matchId} impact={impact} />
+                  ))}
+                </div>
+              ) : (
+                <p className="text-sm text-slate-400">Run a fresh analysis to generate carry/int detection for each match.</p>
+              )}
+            </CardContent>
           </Card>
 
           {/* Champion Pool */}
@@ -283,7 +351,7 @@ export default function Dashboard() {
                 <div key={c.champion} className="flex items-center justify-between rounded-md border border-white/5 bg-slate-950/60 px-3 py-2">
                   <div>
                     <div className="font-medium">{c.champion}</div>
-                    <div className="text-xs text-slate-500">{c.games}g • KDA {c.avgKda}</div>
+                    <div className="text-xs text-slate-500">{c.games}g - KDA {c.avgKda}</div>
                   </div>
                   <Badge variant="outline" className={c.winrate >= 0.55 ? 'text-emerald-400' : c.winrate <= 0.4 ? 'text-rose-400' : 'text-slate-300'}>
                     {(c.winrate * 100).toFixed(0)}%
@@ -314,7 +382,14 @@ export default function Dashboard() {
                   </TableHeader>
                   <TableBody>
                     {matchStats.slice(0, 15).map(m => (
-                      <TableRow key={m.matchId} className={m.deaths >= 7 ? 'bg-rose-950/30' : ''}>
+                      <TableRow
+                        key={m.matchId}
+                        onClick={() => {
+                          setSelectedMatchId(m.matchId);
+                          setGameReview(null);
+                        }}
+                        className={`${m.deaths >= 7 ? 'bg-rose-950/30' : ''} ${selectedMatchId === m.matchId ? 'outline outline-1 outline-cyan-500/60' : ''} cursor-pointer hover:bg-white/5`}
+                      >
                         <TableCell>
                           <Badge variant="outline" className={m.win ? 'border-emerald-500/30 text-emerald-400' : 'border-rose-500/30 text-rose-400'}>
                             {m.win ? 'WIN' : 'LOSS'}
@@ -334,6 +409,15 @@ export default function Dashboard() {
               </div>
             </CardContent>
           </Card>
+
+          {selectedMatchId && (
+            <GameReviewPanel
+              impact={selectedImpact}
+              review={gameReview}
+              loading={gameReviewLoading}
+              onAnalyze={analyzeSelectedGame}
+            />
+          )}
         </div>
       </div>
     </main>
@@ -346,6 +430,743 @@ function Stat({ label, value, color }) {
     <div className="rounded-lg border border-white/5 bg-slate-950/60 p-3">
       <div className="text-xs text-slate-500">{label}</div>
       <div className={`mt-1 text-2xl font-bold ${clr}`}>{value}</div>
+    </div>
+  );
+}
+
+function PlayerImpactLine({ label, player, icon, compact = false }) {
+  if (!player) return null;
+  return (
+    <div className="min-w-0 rounded-md border border-white/5 bg-slate-950/60 p-3">
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2 text-xs uppercase text-slate-500">
+          {icon}
+          <span>{label}</span>
+        </div>
+        <Badge variant="outline" className={impactColor(player.impactScore)}>
+          {player.impactScore}
+        </Badge>
+      </div>
+      <div className="min-w-0">
+        <div className="truncate font-medium">{player.name}</div>
+        <div className="truncate text-sm text-slate-400">
+          {player.champion} - {player.kills}/{player.deaths}/{player.assists}
+        </div>
+        {!compact && (
+          <div className="mt-2 flex flex-wrap gap-1 text-xs text-slate-500">
+            <span>KP {Math.round((player.killParticipation || 0) * 100)}%</span>
+            <span>DMG {Math.round((player.damageShare || 0) * 100)}%</span>
+            <span>CS {player.csPerMin}</span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ImpactReview({ impact }) {
+  const resultClass = impact.target?.win
+    ? 'border-emerald-500/30 text-emerald-400'
+    : 'border-rose-500/30 text-rose-400';
+  return (
+    <div className="rounded-lg border border-white/10 bg-slate-950/50 p-4">
+      <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="outline" className={resultClass}>{impact.target?.win ? 'WIN' : 'LOSS'}</Badge>
+            <span className="truncate text-sm text-slate-400">{impact.matchId}</span>
+          </div>
+          <p className="mt-2 text-sm text-slate-300">{impact.verdict}</p>
+        </div>
+        <Badge variant="outline" className={impactColor(impact.target?.impactScore || 0)}>
+          You: {impact.target?.impactScore ?? '-'}
+        </Badge>
+      </div>
+
+      <div className="grid gap-3 md:grid-cols-3">
+        <PlayerImpactLine
+          label="You"
+          player={impact.target}
+          icon={<Target className="h-3.5 w-3.5 text-cyan-400" />}
+          compact
+        />
+        <PlayerImpactLine
+          label="Carried"
+          player={impact.overallCarry}
+          icon={<Trophy className="h-3.5 w-3.5 text-emerald-400" />}
+          compact
+        />
+        <PlayerImpactLine
+          label="Inted"
+          player={impact.overallInter}
+          icon={<AlertTriangle className="h-3.5 w-3.5 text-rose-400" />}
+          compact
+        />
+      </div>
+
+      <div className="mt-4 grid gap-3 md:grid-cols-2">
+        {impact.teams?.map(team => (
+          <div key={team.teamId} className="rounded-md border border-white/5 bg-slate-950/50 p-3">
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-xs font-semibold uppercase text-slate-500">{team.side} Team</span>
+              <Badge variant="outline" className={team.result === 'WIN' ? 'text-emerald-400' : 'text-rose-400'}>
+                {team.result}
+              </Badge>
+            </div>
+            <div className="space-y-2">
+              {team.players.slice(0, 5).map(player => (
+                <div key={player.puuid} className="flex items-center justify-between gap-3 text-sm">
+                  <div className="min-w-0">
+                    <div className="truncate text-slate-200">{player.champion}</div>
+                    <div className="truncate text-xs text-slate-500">{player.name}</div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs text-slate-500">{player.kills}/{player.deaths}/{player.assists}</span>
+                    <Badge variant="outline" className={impactColor(player.impactScore)}>
+                      {player.impactScore}
+                    </Badge>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function KeyEventRow({ event }) {
+  const positive = event.delta >= 0;
+  return (
+    <div className="grid grid-cols-[3.5rem_1fr_auto] items-center gap-3 border-t border-white/5 px-3 py-2 text-sm first:border-t-0">
+      <span className="text-xs text-slate-500">{event.time}</span>
+      <div className="min-w-0">
+        <span className="font-medium text-slate-200">{event.summary}</span>
+        <Badge variant="outline" className={`ml-2 ${positive ? 'border-emerald-500/20 text-emerald-400' : 'border-rose-500/20 text-rose-400'}`}>
+          {event.tag}
+        </Badge>
+      </div>
+      <span className={`text-xs font-bold ${positive ? 'text-emerald-400' : 'text-rose-400'}`}>
+        {positive ? '+' : ''}{event.delta}
+      </span>
+    </div>
+  );
+}
+
+function CoachingSection({ title, items }) {
+  if (!items?.length) return null;
+  return (
+    <div className="rounded-lg border border-white/10 bg-slate-950/50 p-4">
+      <h4 className="mb-3 font-semibold text-slate-100">{title}</h4>
+      <div className="space-y-3">
+        {items.map((item, i) => (
+          <div key={i}>
+            <div className="text-sm font-medium text-cyan-300">{item.title}</div>
+            <p className="mt-1 text-sm leading-relaxed text-slate-300">{item.body}</p>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function GameReviewPanel({ impact, review, loading, onAnalyze }) {
+  const coaching = review?.coaching;
+  const reviewImpact = review?.impact || impact;
+  const advanced = review?.advancedAnalysis;
+  return (
+    <Card className="border-cyan-500/30 bg-slate-900/60 lg:col-span-3">
+      <CardHeader>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <CardTitle className="flex items-center gap-2">
+              <Brain className="h-5 w-5 text-cyan-400" /> Game Deep Dive
+            </CardTitle>
+            <CardDescription>{reviewImpact?.matchId || 'Selected match'} - click AI Coach Review for timeline events and coaching</CardDescription>
+          </div>
+          <Button onClick={onAnalyze} disabled={loading} className="gap-2 bg-gradient-to-r from-cyan-500 to-blue-600">
+            {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+            {loading ? 'Analyzing...' : review ? 'Re-run AI Coach' : 'AI Coach Review'}
+          </Button>
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-5">
+        {reviewImpact && (
+          <div className="grid gap-3 md:grid-cols-3">
+            <PlayerImpactLine
+              label="You"
+              player={reviewImpact.target}
+              icon={<Target className="h-3.5 w-3.5 text-cyan-400" />}
+            />
+            <PlayerImpactLine
+              label="Carried"
+              player={reviewImpact.overallCarry}
+              icon={<Trophy className="h-3.5 w-3.5 text-emerald-400" />}
+            />
+            <PlayerImpactLine
+              label="Inted"
+              player={reviewImpact.overallInter}
+              icon={<AlertTriangle className="h-3.5 w-3.5 text-rose-400" />}
+            />
+          </div>
+        )}
+
+        {advanced && <AdvancedAnalysisTabs analysis={advanced} />}
+
+        {review?.keyEvents?.length > 0 && (
+          <div className="overflow-hidden rounded-lg border border-cyan-500/20 bg-[#102235]">
+            <div className="flex items-center justify-between border-b border-cyan-500/20 px-4 py-3">
+              <h4 className="font-semibold text-slate-100">Key Game Events</h4>
+              <span className="text-xs text-slate-400">timeline review</span>
+            </div>
+            <div>
+              {review.keyEvents.map((event, i) => <KeyEventRow key={`${event.timestamp}-${i}`} event={event} />)}
+            </div>
+          </div>
+        )}
+
+        {coaching && (
+          <div className="space-y-4">
+            <CoachingSection title="What You Did Well" items={coaching.whatYouDidWell} />
+            <CoachingSection title="Areas for Improvement" items={coaching.areasForImprovement} />
+            <ItemBuildReviewSection review={coaching.itemBuildReview} />
+            <div className="rounded-lg border border-white/10 bg-slate-950/50 p-4">
+              <h4 className="font-semibold text-slate-100">Performance</h4>
+              <p className="mt-2 text-sm leading-relaxed text-slate-300">{coaching.performance?.verdict}</p>
+            </div>
+            {coaching.keyTakeaways?.length > 0 && (
+              <div className="rounded-lg border border-white/10 bg-slate-950/50 p-4">
+                <h4 className="font-semibold text-slate-100">Key Takeaways for Next Game</h4>
+                <ol className="mt-3 space-y-2 text-sm text-slate-300">
+                  {coaching.keyTakeaways.map((takeaway, i) => (
+                    <li key={i} className="flex gap-2">
+                      <span className="font-bold text-cyan-400">{i + 1}.</span>
+                      <span>{takeaway}</span>
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            )}
+          </div>
+        )}
+
+        {!review && !loading && (
+          <p className="text-sm text-slate-400">This selected game is ready. Analyze it to fetch Riot timeline events and generate a mistake-focused coaching review.</p>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function scoreTone(score = 0) {
+  if (score >= 72) return 'text-emerald-400 border-emerald-500/30 bg-emerald-500/10';
+  if (score >= 52) return 'text-cyan-300 border-cyan-500/30 bg-cyan-500/10';
+  if (score >= 36) return 'text-amber-400 border-amber-500/30 bg-amber-500/10';
+  return 'text-rose-400 border-rose-500/30 bg-rose-500/10';
+}
+
+function AnalyticsPanel({ title, icon, children, className = '' }) {
+  return (
+    <div className={`rounded-lg border border-white/10 bg-slate-950/50 p-4 ${className}`}>
+      <div className="mb-3 flex items-center gap-2">
+        {icon}
+        <h4 className="font-semibold text-slate-100">{title}</h4>
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function SmallMetric({ label, value, tone = '' }) {
+  return (
+    <div className="rounded-md border border-white/5 bg-slate-900/60 p-3">
+      <div className="text-xs uppercase text-slate-500">{label}</div>
+      <div className={`mt-1 text-lg font-bold ${tone}`}>{value}</div>
+    </div>
+  );
+}
+
+function AdvancedAnalysisTabs({ analysis }) {
+  return (
+    <Tabs defaultValue="overview" className="rounded-lg border border-cyan-500/20 bg-slate-950/30 p-3">
+      <TabsList className="flex h-auto flex-wrap justify-start gap-1">
+        <TabsTrigger value="overview">Overview</TabsTrigger>
+        <TabsTrigger value="review">Review</TabsTrigger>
+        <TabsTrigger value="macro">Macro</TabsTrigger>
+        <TabsTrigger value="coach">AI Coach</TabsTrigger>
+      </TabsList>
+
+      <TabsContent value="overview" className="space-y-4">
+        <div className="grid gap-4 lg:grid-cols-3">
+          <PerformanceScoreSection analysis={analysis} />
+          <WinProbabilitySection analysis={analysis} />
+        </div>
+        <div className="grid gap-4 lg:grid-cols-2">
+          <BiggestSwingsSection analysis={analysis} />
+          <TopMistakesSection analysis={analysis} />
+        </div>
+      </TabsContent>
+
+      <TabsContent value="review" className="grid gap-4 lg:grid-cols-3">
+        <DeathReviewSection analysis={analysis} />
+        <LanePhaseSection analysis={analysis} />
+        <VisionReviewSection analysis={analysis} />
+      </TabsContent>
+
+      <TabsContent value="macro" className="grid gap-4 lg:grid-cols-2">
+        <ObjectiveReviewSection analysis={analysis} />
+        <TeamfightReviewSection analysis={analysis} />
+        <GoldEfficiencySection analysis={analysis} />
+      </TabsContent>
+
+      <TabsContent value="coach">
+        <AiCoachSummarySection analysis={analysis} />
+      </TabsContent>
+    </Tabs>
+  );
+}
+
+function PerformanceScoreSection({ analysis }) {
+  const roleScore = Object.values(analysis.playerPerformanceScores || {})[0];
+  const componentData = Object.entries(roleScore?.components || {}).map(([name, score]) => ({ name, score }));
+  return (
+    <AnalyticsPanel
+      title="Performance Score"
+      icon={<Activity className="h-4 w-4 text-cyan-400" />}
+      className="lg:col-span-1"
+    >
+      <div className="flex items-end justify-between gap-4">
+        <div>
+          <Badge variant="outline" className={scoreTone(analysis.performanceScore)}>
+            {analysis.performanceScore}/100
+          </Badge>
+          <p className="mt-2 text-sm text-slate-300">
+            {roleScore?.role || analysis.player?.role} profile: {roleScore?.label || 'unknown'}.
+          </p>
+        </div>
+        <div className="text-right text-xs text-slate-500">{analysis.source}</div>
+      </div>
+      <div className="mt-4 h-44">
+        <ResponsiveContainer width="100%" height="100%">
+          <BarChart data={componentData}>
+            <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+            <XAxis dataKey="name" stroke="#64748b" tick={{ fontSize: 10 }} />
+            <YAxis domain={[0, 100]} stroke="#64748b" tick={{ fontSize: 10 }} />
+            <Tooltip contentStyle={{ background: '#0f172a', border: '1px solid #1e293b' }} />
+            <Bar dataKey="score" fill="#06b6d4" radius={[4, 4, 0, 0]} />
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
+      <div className="mt-3 space-y-1 text-sm text-slate-300">
+        {roleScore?.feedback?.map((item, i) => <p key={i}>{item}</p>)}
+      </div>
+    </AnalyticsPanel>
+  );
+}
+
+function WinProbabilitySection({ analysis }) {
+  const data = analysis.winProbabilityByMinute || [];
+  const latest = data[data.length - 1]?.probability ?? '-';
+  return (
+    <AnalyticsPanel
+      title="Win Probability Graph"
+      icon={<LineChartIcon className="h-4 w-4 text-cyan-400" />}
+      className="lg:col-span-2"
+    >
+      <div className="mb-3 flex flex-wrap gap-2">
+        <Badge variant="outline" className={scoreTone(Number(latest))}>Final estimate: {latest}%</Badge>
+        {analysis.comebackWindows?.length > 0 && <Badge variant="outline" className="text-emerald-400">Comeback window detected</Badge>}
+        {analysis.throwWindows?.length > 0 && <Badge variant="outline" className="text-rose-400">Throw window detected</Badge>}
+      </div>
+      <div className="h-64">
+        <ResponsiveContainer width="100%" height="100%">
+          <AreaChart data={data}>
+            <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+            <XAxis dataKey="minute" stroke="#64748b" tick={{ fontSize: 11 }} />
+            <YAxis domain={[0, 100]} stroke="#64748b" tick={{ fontSize: 11 }} />
+            <Tooltip contentStyle={{ background: '#0f172a', border: '1px solid #1e293b' }} />
+            <ReferenceLine y={50} stroke="#64748b" strokeDasharray="4 4" />
+            <Area type="monotone" dataKey="probability" stroke="#22d3ee" fill="#0891b2" fillOpacity={0.25} strokeWidth={2} name="Win %" />
+          </AreaChart>
+        </ResponsiveContainer>
+      </div>
+    </AnalyticsPanel>
+  );
+}
+
+function SwingItem({ swing }) {
+  const positive = swing.delta >= 0;
+  return (
+    <div className="rounded-md border border-white/5 bg-slate-900/60 p-3">
+      <div className="flex items-center justify-between gap-3">
+        <span className="text-sm font-medium text-slate-200">{swing.startMinute}-{swing.endMinute}m</span>
+        <Badge variant="outline" className={positive ? 'text-emerald-400' : 'text-rose-400'}>
+          {positive ? '+' : ''}{swing.delta}%
+        </Badge>
+      </div>
+      <p className="mt-1 text-xs text-slate-400">{swing.reason || swing.events?.[0] || swing.classification}</p>
+    </div>
+  );
+}
+
+function BiggestSwingsSection({ analysis }) {
+  return (
+    <AnalyticsPanel title="Biggest Swings" icon={<TrendingDown className="h-4 w-4 text-amber-400" />}>
+      <div className="grid gap-3 md:grid-cols-2">
+        <div className="space-y-2">
+          <div className="text-xs font-semibold uppercase text-emerald-400">Positive</div>
+          {(analysis.biggestPositiveSwings || []).slice(0, 3).map((s, i) => <SwingItem key={`p-${i}`} swing={s} />)}
+        </div>
+        <div className="space-y-2">
+          <div className="text-xs font-semibold uppercase text-rose-400">Negative</div>
+          {(analysis.biggestNegativeSwings || []).slice(0, 3).map((s, i) => <SwingItem key={`n-${i}`} swing={s} />)}
+        </div>
+      </div>
+    </AnalyticsPanel>
+  );
+}
+
+function TopMistakesSection({ analysis }) {
+  return (
+    <AnalyticsPanel title="Top Mistakes" icon={<AlertTriangle className="h-4 w-4 text-rose-400" />}>
+      <div className="space-y-3">
+        {(analysis.topMistakes || []).map((mistake, i) => (
+          <div key={mistake.id || i} className="rounded-md border border-white/5 bg-slate-900/60 p-3">
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-sm font-semibold text-slate-100">{i + 1}. {mistake.title}</span>
+              <Badge variant="outline" className={scoreTone(100 - mistake.impactScore)}>{mistake.time}</Badge>
+            </div>
+            <p className="mt-2 text-sm text-slate-300">{mistake.evidence}</p>
+            <p className="mt-1 text-xs text-cyan-300">{mistake.practicalFix}</p>
+          </div>
+        ))}
+      </div>
+    </AnalyticsPanel>
+  );
+}
+
+function DeathReviewSection({ analysis }) {
+  const deaths = analysis.deathReview?.targetDeaths || [];
+  return (
+    <AnalyticsPanel title="Death Review" icon={<Skull className="h-4 w-4 text-rose-400" />}>
+      <div className="mb-3 grid grid-cols-2 gap-2">
+        <SmallMetric label="Deaths" value={deaths.length} />
+        <SmallMetric label="High impact" value={deaths.filter(d => d.impactScore >= 58).length} tone="text-rose-400" />
+      </div>
+      <div className="space-y-2">
+        {deaths.slice(0, 5).map(death => (
+          <div key={death.id} className="rounded-md border border-white/5 bg-slate-900/60 p-3 text-sm">
+            <div className="flex items-center justify-between">
+              <span className="font-medium text-slate-100">{death.time} - {death.classification}</span>
+              <Badge variant="outline" className={scoreTone(100 - death.impactScore)}>{death.impactScore}/100</Badge>
+            </div>
+            <p className="mt-1 text-slate-400">{death.explanation}</p>
+          </div>
+        ))}
+      </div>
+    </AnalyticsPanel>
+  );
+}
+
+function LanePhaseSection({ analysis }) {
+  const lane = analysis.lanePhase || {};
+  return (
+    <AnalyticsPanel title="Lane Phase" icon={<Swords className="h-4 w-4 text-cyan-400" />}>
+      <div className="mb-3 grid grid-cols-2 gap-2">
+        <SmallMetric label="Lane score" value={`${lane.laneScore ?? '-'}/100`} tone={scoreTone(lane.laneScore).split(' ')[0]} />
+        <SmallMetric label="CS/min 14" value={lane.csPerMin14 ?? '-'} />
+        <SmallMetric label="Gold 14" value={lane.goldDiffAt14 > 0 ? `+${lane.goldDiffAt14}` : lane.goldDiffAt14 ?? '-'} />
+        <SmallMetric label="XP 14" value={lane.xpDiffAt14 > 0 ? `+${lane.xpDiffAt14}` : lane.xpDiffAt14 ?? '-'} />
+      </div>
+      <p className="text-sm text-slate-400">Opponent: {lane.laneOpponent?.champion || 'unknown'}</p>
+      <div className="mt-3 space-y-1 text-sm text-slate-300">
+        {(lane.feedback || []).map((item, i) => <p key={i}>- {item}</p>)}
+      </div>
+    </AnalyticsPanel>
+  );
+}
+
+function VisionReviewSection({ analysis }) {
+  const vision = analysis.visionReview || {};
+  return (
+    <AnalyticsPanel title="Vision Review" icon={<Eye className="h-4 w-4 text-emerald-400" />}>
+      <div className="mb-3 grid grid-cols-2 gap-2">
+        <SmallMetric label="Vision quality" value={`${vision.visionQualityScore ?? '-'}/100`} />
+        <SmallMetric label="Objective wards" value={vision.wardsNearUpcomingObjectives ?? 0} />
+        <SmallMetric label="Cleared" value={vision.wardsCleared ?? 0} />
+        <SmallMetric label="Control wards" value={vision.controlWardPurchases ?? 0} />
+      </div>
+      <div className="space-y-1 text-sm text-slate-300">
+        {(vision.advice || []).map((item, i) => <p key={i}>- {item}</p>)}
+      </div>
+    </AnalyticsPanel>
+  );
+}
+
+function ObjectiveReviewSection({ analysis }) {
+  const trades = analysis.objectiveReview?.trades || [];
+  return (
+    <AnalyticsPanel title="Objective Review" icon={<Flag className="h-4 w-4 text-amber-400" />}>
+      <p className="mb-3 text-sm text-slate-300">{analysis.objectiveReview?.summary}</p>
+      <div className="space-y-2">
+        {trades.slice(0, 6).map(trade => (
+          <div key={trade.id} className="rounded-md border border-white/5 bg-slate-900/60 p-3 text-sm">
+            <div className="flex items-center justify-between gap-3">
+              <span className="font-medium text-slate-100">{trade.time} - {trade.primaryObjective}</span>
+              <Badge variant="outline" className={trade.classification === 'positive' ? 'text-emerald-400' : trade.classification === 'negative' ? 'text-rose-400' : 'text-slate-300'}>
+                {trade.classification}
+              </Badge>
+            </div>
+            <p className="mt-1 text-slate-400">{trade.explanation}</p>
+          </div>
+        ))}
+      </div>
+    </AnalyticsPanel>
+  );
+}
+
+function TeamfightReviewSection({ analysis }) {
+  const fights = analysis.teamfightReview?.fights || [];
+  return (
+    <AnalyticsPanel title="Teamfight Review" icon={<Users className="h-4 w-4 text-cyan-400" />}>
+      <p className="mb-3 text-sm text-slate-300">{analysis.teamfightReview?.summary}</p>
+      <div className="space-y-2">
+        {fights.slice(0, 5).map(fight => (
+          <div key={fight.id} className="rounded-md border border-white/5 bg-slate-900/60 p-3 text-sm">
+            <div className="flex items-center justify-between gap-3">
+              <span className="font-medium text-slate-100">{fight.startTime} - {fight.location}</span>
+              <Badge variant="outline" className={scoreTone(fight.playerContributionScore)}>{fight.playerContributionScore}/100</Badge>
+            </div>
+            <p className="mt-1 text-slate-400">{fight.explanation}</p>
+          </div>
+        ))}
+      </div>
+    </AnalyticsPanel>
+  );
+}
+
+function GoldEfficiencySection({ analysis }) {
+  const gold = analysis.goldEfficiency || {};
+  return (
+    <AnalyticsPanel title="Gold Efficiency" icon={<Coins className="h-4 w-4 text-amber-400" />} className="lg:col-span-2">
+      <div className="mb-3 grid gap-2 md:grid-cols-4">
+        <SmallMetric label="Score" value={`${gold.score ?? '-'}/100`} />
+        <SmallMetric label="Dmg/1k gold" value={gold.damagePer1000Gold ?? '-'} />
+        <SmallMetric label="KP" value={`${Math.round((gold.killParticipation || 0) * 100)}%`} />
+        <SmallMetric label="Objective part." value={`${Math.round((gold.objectiveParticipation || 0) * 100)}%`} />
+      </div>
+      <p className="text-sm text-slate-300">{gold.verdict}</p>
+    </AnalyticsPanel>
+  );
+}
+
+function AiCoachSummarySection({ analysis }) {
+  const coach = analysis.aiCoachSummary || {};
+  return (
+    <AnalyticsPanel title="AI Coach Summary" icon={<Brain className="h-4 w-4 text-cyan-400" />}>
+      <p className="text-sm leading-relaxed text-slate-300">{coach.mainDiagnosis}</p>
+      <div className="mt-4 grid gap-4 lg:grid-cols-3">
+        <div>
+          <div className="mb-2 text-xs font-semibold uppercase text-rose-400">Timestamped Examples</div>
+          <div className="space-y-2">
+            {(coach.top3Mistakes || []).map((item, i) => (
+              <div key={i} className="rounded-md border border-white/5 bg-slate-900/60 p-3 text-sm">
+                <div className="font-medium text-slate-100">{item.time} - {item.mistake}</div>
+                <p className="mt-1 text-cyan-300">{item.whatShouldHaveBeenDone}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+        <div>
+          <div className="mb-2 text-xs font-semibold uppercase text-cyan-400">Next-game focus</div>
+          <ul className="space-y-2 text-sm text-slate-300">
+            {(coach.nextGameFocus || []).map((item, i) => <li key={i}>- {item}</li>)}
+          </ul>
+        </div>
+        <div>
+          <div className="mb-2 text-xs font-semibold uppercase text-emerald-400">Drills and role advice</div>
+          <ul className="space-y-2 text-sm text-slate-300">
+            {[...(coach.championSpecificDrills || []), ...(coach.roleSpecificAdvice || [])].map((item, i) => <li key={i}>- {item}</li>)}
+          </ul>
+        </div>
+      </div>
+      {analysis.fallbackNotes?.length > 0 && (
+        <div className="mt-4 rounded-md border border-amber-500/20 bg-amber-500/10 p-3 text-xs text-amber-200">
+          {analysis.fallbackNotes.join(' ')}
+        </div>
+      )}
+    </AnalyticsPanel>
+  );
+}
+
+function BuildItemChip({ item, highlight = false }) {
+  if (!item) return null;
+  return (
+    <div className={`min-w-0 rounded-md border px-3 py-2 ${highlight ? 'border-cyan-500/40 bg-cyan-500/10' : 'border-white/10 bg-slate-900/60'}`}>
+      <div className="truncate text-sm font-medium text-slate-100">{item.name}</div>
+      {item.minute != null && <div className="text-xs text-slate-500">{item.minute}m</div>}
+    </div>
+  );
+}
+
+function BuildPath({ title, items = [], tone = 'cyan' }) {
+  return (
+    <div>
+      <div className={`mb-2 text-xs font-semibold uppercase ${tone === 'emerald' ? 'text-emerald-400' : 'text-cyan-400'}`}>{title}</div>
+      <div className="grid gap-2 md:grid-cols-3 xl:grid-cols-6">
+        {items.length > 0
+          ? items.slice(0, 6).map((item, i) => <BuildItemChip key={`${item.itemId}-${i}`} item={item} highlight={tone === 'emerald'} />)
+          : <p className="text-sm text-slate-500">No build detected.</p>}
+      </div>
+    </div>
+  );
+}
+
+function BuildTimeline({ items = [], optimal = [] }) {
+  const optimalIds = new Set(optimal.map(item => item.itemId));
+  return (
+    <div>
+      <div className="mb-2 text-xs font-semibold uppercase text-slate-500">Item purchase timeline</div>
+      <div className="flex gap-2 overflow-x-auto pb-2">
+        {items.slice(0, 12).map((item, i) => {
+          const recommended = optimalIds.has(item.itemId);
+          return (
+            <div key={`${item.itemId}-${item.timestamp || i}`} className={`min-w-[140px] rounded-md border p-3 ${recommended ? 'border-emerald-500/30 bg-emerald-500/10' : 'border-white/10 bg-slate-900/60'}`}>
+              <div className="text-xs text-slate-500">{item.minute != null ? `${item.minute}m` : `#${i + 1}`}</div>
+              <div className="mt-1 truncate text-sm font-medium text-slate-100">{String(item.name || '').replace(/\s\(\d+:\d+\)$/, '')}</div>
+              <Badge variant="outline" className={`mt-2 ${recommended ? 'text-emerald-400' : 'text-amber-400'}`}>
+                {recommended ? 'High-elo standard' : 'Check order'}
+              </Badge>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function RecommendationCard({ rec }) {
+  const tone = rec.impact === 'high' ? 'border-rose-500/30 bg-rose-500/10' : rec.impact === 'medium' ? 'border-amber-500/30 bg-amber-500/10' : 'border-cyan-500/30 bg-cyan-500/10';
+  return (
+    <div className={`rounded-md border p-3 ${tone}`}>
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge variant="outline" className="text-slate-200">{rec.type}</Badge>
+        <Badge variant="outline" className={rec.impact === 'high' ? 'text-rose-400' : rec.impact === 'medium' ? 'text-amber-400' : 'text-cyan-300'}>
+          {rec.impact} impact
+        </Badge>
+        {(rec.tags || []).map(tag => (
+          <Badge key={tag} variant="outline" className={tag === 'Mistake' ? 'text-rose-400' : tag === 'Situational adjustment' ? 'text-amber-400' : 'text-emerald-400'}>
+            {tag}
+          </Badge>
+        ))}
+      </div>
+      <div className="mt-2 text-sm font-semibold text-slate-100">{rec.message}</div>
+      <p className="mt-1 text-sm leading-relaxed text-slate-300">{rec.reasoning}</p>
+    </div>
+  );
+}
+
+function ItemBuildReviewSection({ review }) {
+  if (!review) return null;
+  const legacy = review.score != null || review.verdict;
+  if (legacy) {
+    return (
+      <div className="rounded-lg border border-white/10 bg-slate-950/50 p-4">
+        <h4 className="font-semibold text-slate-100">Item Build Review</h4>
+        <p className="mt-2 text-sm leading-relaxed text-slate-300">{review.verdict}</p>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <Badge variant="outline" className="border-cyan-500/30 text-cyan-300">Build Score: {review.score ?? '-'}/10</Badge>
+          <span className="text-xs text-slate-500">{review.buildPath}</span>
+        </div>
+      </div>
+    );
+  }
+
+  const comp = review.enemyComp || {};
+  return (
+    <div className="rounded-lg border border-white/10 bg-slate-950/50 p-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h4 className="font-semibold text-slate-100">Item Build Review</h4>
+          <p className="mt-1 text-sm text-slate-400">
+            {review.matchup?.champion} {review.matchup?.role} vs {review.matchup?.laneOpponent || 'unknown'} - patch {review.matchup?.patch || 'unknown'}
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Badge variant="outline" className={scoreTone(review.buildScore)}>Build Score: {review.buildScore}/100</Badge>
+          <Badge variant="outline" className="text-cyan-300">{review.highElo?.sampleSize || 0} similar high-elo games</Badge>
+          <Badge variant="outline" className="text-slate-300">Confidence {Math.round((review.highElo?.aggregationConfidence || 0) * 100)}%</Badge>
+        </div>
+      </div>
+
+      <div className="mt-4 grid gap-3 md:grid-cols-5">
+        <SmallMetric label="Tanks/bruisers" value={`${(comp.tanks || 0) + (comp.bruisers || 0)}`} />
+        <SmallMetric label="Squishies" value={comp.squishies ?? 0} />
+        <SmallMetric label="CC" value={`${comp.ccLevel ?? 0}/100`} />
+        <SmallMetric label="Burst" value={`${comp.burstThreat ?? 0}/100`} />
+        <SmallMetric label="Sustain" value={`${comp.healingShielding ?? 0}/100`} />
+      </div>
+
+      <div className="mt-5 space-y-5">
+        <BuildPath title="Your build" items={review.playerBuild} />
+        <BuildPath title="What you should build instead" items={review.optimalBuild} tone="emerald" />
+        <BuildTimeline items={review.itemPurchaseTimeline} optimal={review.optimalBuild} />
+      </div>
+
+      <div className="mt-5 grid gap-4 lg:grid-cols-2">
+        <div>
+          <div className="mb-2 text-xs font-semibold uppercase text-rose-400">Mistakes detected</div>
+          <div className="space-y-2">
+            {(review.mistakes || []).length > 0 ? review.mistakes.map((mistake, i) => (
+              <div key={i} className="rounded-md border border-rose-500/20 bg-rose-500/10 p-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant="outline" className="text-rose-400">Mistake</Badge>
+                  <Badge variant="outline" className="text-slate-300">{mistake.impact} impact</Badge>
+                </div>
+                <p className="mt-2 text-sm text-slate-200">{mistake.message}</p>
+              </div>
+            )) : <p className="text-sm text-slate-400">No major itemization mistake detected.</p>}
+          </div>
+        </div>
+        <div>
+          <div className="mb-2 text-xs font-semibold uppercase text-cyan-400">Why this is better</div>
+          <div className="space-y-2">
+            {(review.recommendations || []).map((rec, i) => <RecommendationCard key={i} rec={rec} />)}
+          </div>
+        </div>
+      </div>
+
+      <div className="mt-5 grid gap-4 lg:grid-cols-2">
+        <div className="rounded-md border border-white/10 bg-slate-900/50 p-3">
+          <div className="mb-2 text-xs font-semibold uppercase text-emerald-400">Core items</div>
+          <div className="space-y-2">
+            {(review.coreItems || []).slice(0, 5).map(item => (
+              <div key={item.itemId} className="flex items-center justify-between gap-3 text-sm">
+                <span className="truncate text-slate-200">{item.name}</span>
+                <span className="text-xs text-slate-500">{Math.round(item.pickRate * 100)}% pick - {Math.round(item.winRate * 100)}% WR</span>
+              </div>
+            ))}
+          </div>
+        </div>
+        <div className="rounded-md border border-white/10 bg-slate-900/50 p-3">
+          <div className="mb-2 text-xs font-semibold uppercase text-amber-400">Alternative paths</div>
+          <div className="space-y-2">
+            {(review.alternativeBuilds || []).slice(0, 3).map(path => (
+              <div key={path.name} className="text-sm">
+                <div className="font-medium text-slate-100">{path.name}</div>
+                <p className="text-slate-400">{path.reasoning}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {review.highElo?.notes?.length > 0 && (
+        <div className="mt-4 rounded-md border border-amber-500/20 bg-amber-500/10 p-3 text-xs text-amber-200">
+          {review.highElo.notes.join(' ')}
+        </div>
+      )}
     </div>
   );
 }

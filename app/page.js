@@ -14,7 +14,7 @@ const CLUSTERS = [
   { v: 'americas', l: 'Americas' },
   { v: 'europe', l: 'Europe' },
   { v: 'asia', l: 'Asia' },
-  { v: 'sea', l: 'SEA' },
+  { v: 'sea', l: 'SEA / Oceania' },
 ];
 
 const HERO_BG = 'https://images.unsplash.com/photo-1580322455823-5813ab2aba7e?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NDQ2Mzl8MHwxfHNlYXJjaHw0fHxlc3BvcnRzJTIwbmVvbiUyMGFyZW5hfGVufDB8fHxibHVlfDE3NzY5NDc2Mzd8MA&ixlib=rb-4.1.0&q=85';
@@ -52,7 +52,6 @@ export default function Home() {
         return;
       }
       toast.success('Diagnosis complete');
-      const payload = encodeURIComponent(JSON.stringify(data));
       sessionStorage.setItem(`mmr:${data.puuid}`, JSON.stringify(data));
       router.push(`/dashboard/${data.puuid}`);
     } catch (err) {
@@ -86,7 +85,7 @@ export default function Home() {
       <section className="container mx-auto px-4 pt-16 pb-24 text-center md:pt-28">
         <div className="mx-auto mb-4 inline-flex items-center gap-2 rounded-full border border-cyan-500/20 bg-cyan-500/5 px-4 py-1.5 text-xs font-medium text-cyan-300">
           <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-400" />
-          AI Diagnostic • Powered by GPT-5
+          AI Diagnostic - Powered by GPT-5
         </div>
         <h1 className="bg-gradient-to-b from-white to-slate-400 bg-clip-text text-5xl font-bold tracking-tight text-transparent md:text-7xl">
           Diagnose your ruined MMR.
@@ -122,7 +121,7 @@ export default function Home() {
           </Button>
         </form>
         <p className="mt-3 text-xs text-slate-500">
-          Example: <button onClick={() => { setRiotId('Faker#KR1'); setCluster('asia'); }} className="underline hover:text-slate-300">Faker#KR1</button> · We auto-detect the exact platform (NA1/EUW1/KR...) from your PUUID.
+          Example: <button onClick={() => { setRiotId('Faker#KR1'); setCluster('asia'); }} className="underline hover:text-slate-300">Faker#KR1</button> - We auto-detect the exact platform (NA1/EUW1/KR...) from your PUUID.
         </p>
 
         <div id="features" className="mx-auto mt-24 grid max-w-5xl gap-4 md:grid-cols-3">

@@ -1,11 +1,14 @@
 import { NextResponse } from 'next/server';
 import { spawn } from 'child_process';
+import path from 'path';
 import {
   getPuuidByRiotId,
   getPlayerPlatform,
   getLeagueEntries,
   getRankedSoloMatchIds,
   fetchMatchesChunked,
+  getMatchDetail,
+  getMatchTimeline,
   getChampionMastery,
   REGIONS,
   CLUSTERS,
@@ -13,13 +16,20 @@ import {
 import {
   extractParticipantStats,
   fillDamageShare,
+  analyzeMatchImpact,
+  buildKeyGameEvents,
   computeMmrHealth,
   summarizeChampPool,
 } from '@/lib/mmr-calculator';
 import { getDb } from '@/lib/mongodb';
+import { compactAnalysisForStorage, processMatchAnalysis } from '@/lib/services/matchProcessor';
+import { analyzeItemBuild } from '@/lib/services/itemBuildAnalyzer';
+import { getHighEloBuildReferences } from '@/lib/services/highEloBuildService';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
+
+let itemMapPromise;
 
 function json(data, status = 200) {
   return NextResponse.json(data, { status });
@@ -36,29 +46,286 @@ function errorResponse(err) {
   if (msg === 'NOT_FOUND') {
     return json({ error: 'NOT_FOUND', message: 'Riot ID not found. Check spelling and region.' }, 404);
   }
+  if (msg === 'INVALID_REGION') {
+    return json({ error: 'INVALID_REGION', supported: { clusters: CLUSTERS, platforms: REGIONS } }, 400);
+  }
+  if (msg === 'MONGO_URL_MISSING') {
+    return json({ error: 'MONGO_URL_MISSING', message: 'MongoDB is not configured. Add MONGO_URL to .env.local.' }, 500);
+  }
   return json({ error: 'INTERNAL', message: msg }, 500);
 }
 
 async function callAiCoach(payload) {
   return new Promise((resolve) => {
-    const proc = spawn('python3', ['/app/lib/ai_coach.py'], {
+    const pythonBin = process.env.PYTHON_BIN || (process.platform === 'win32' ? 'python' : 'python3');
+    const coachPath = path.join(process.cwd(), 'lib', 'ai_coach.py');
+    const proc = spawn(pythonBin, ['-u', coachPath], {
       env: { ...process.env },
     });
+    let settled = false;
+    const finish = (value) => {
+      if (!settled) {
+        settled = true;
+        resolve(value);
+      }
+    };
     let stdout = '';
     let stderr = '';
     proc.stdout.on('data', d => (stdout += d.toString()));
     proc.stderr.on('data', d => (stderr += d.toString()));
+    proc.on('error', err => {
+      finish({ error: 'AI_PROCESS_FAILED', message: err.message });
+    });
     proc.on('close', () => {
       try {
         const parsed = JSON.parse(stdout.trim());
-        resolve(parsed);
+        finish(parsed);
       } catch (e) {
-        resolve({ error: 'AI_PARSE_FAILED', raw: stdout.slice(0, 500), stderr: stderr.slice(0, 500) });
+        finish({ error: 'AI_PARSE_FAILED', raw: stdout.slice(0, 500), stderr: stderr.slice(0, 500) });
       }
     });
-    proc.stdin.write(JSON.stringify(payload));
-    proc.stdin.end();
+    try {
+      proc.stdin.write(JSON.stringify(payload));
+      proc.stdin.end();
+    } catch (err) {
+      finish({ error: 'AI_PROCESS_FAILED', message: err.message });
+    }
   });
+}
+
+function pickBestChampion(championPool = []) {
+  const playable = championPool.filter(c => c.games >= 2);
+  const pool = playable.length > 0 ? playable : championPool;
+  return [...pool].sort((a, b) => {
+    const winrateGap = (b.winrate || 0) - (a.winrate || 0);
+    if (Math.abs(winrateGap) > 0.05) return winrateGap;
+    return (b.avgKda || 0) - (a.avgKda || 0);
+  })[0] || null;
+}
+
+function pickWorstChampion(championPool = []) {
+  const playable = championPool.filter(c => c.games >= 2);
+  const pool = playable.length > 0 ? playable : championPool;
+  return [...pool].sort((a, b) => {
+    const winrateGap = (a.winrate || 0) - (b.winrate || 0);
+    if (Math.abs(winrateGap) > 0.05) return winrateGap;
+    return (a.avgKda || 0) - (b.avgKda || 0);
+  })[0] || null;
+}
+
+function buildLocalCoaching(payload, fallbackReason = 'LOCAL_ANALYSIS') {
+  const championPool = payload.championPool || [];
+  const bestChamp = pickBestChampion(championPool);
+  const worstChamp = pickWorstChampion(championPool);
+  const restrictedPool = championPool
+    .filter(c => c.games >= 2 && c.winrate >= 0.45)
+    .sort((a, b) => (b.games - a.games) || ((b.winrate || 0) - (a.winrate || 0)))
+    .slice(0, 2)
+    .map(c => c.champion);
+  const fallbackPool = championPool.slice(0, 2).map(c => c.champion);
+  const pool = restrictedPool.length > 0 ? restrictedPool : fallbackPool;
+
+  let primaryLeak = 'inconsistent conversion';
+  if ((payload.avgDeaths || 0) >= 7) primaryLeak = 'too many deaths';
+  else if ((payload.avgCsPerMin || 0) < 5.5) primaryLeak = 'low CS/min';
+  else if ((payload.avgKda || 0) < 2) primaryLeak = 'low KDA';
+  else if ((payload.recentWinrate || 0) < 0.45) primaryLeak = 'low recent winrate';
+
+  const winrateText = payload.recentWinrate == null
+    ? 'unknown winrate'
+    : `${Math.round(payload.recentWinrate * 100)}% recent winrate`;
+  const bestText = bestChamp
+    ? `${bestChamp.champion} is your best current signal (${Math.round((bestChamp.winrate || 0) * 100)}% WR, ${bestChamp.avgKda} KDA).`
+    : 'No champion has enough signal yet.';
+  const worstText = worstChamp
+    ? `${worstChamp.champion} is the first bench candidate (${Math.round((worstChamp.winrate || 0) * 100)}% WR, ${worstChamp.avgKda} KDA).`
+    : 'No clear bench candidate yet.';
+
+  return {
+    source: 'local_fallback',
+    fallbackReason,
+    triage: {
+      title: 'Stats-Based Triage',
+      verdict: `${payload.rank} with ${winrateText}, ${payload.avgKda ?? '-'} avg KDA and ${payload.avgCsPerMin ?? '-'} CS/min. ${bestText} ${worstText}`,
+      worstChamp: worstChamp?.champion || null,
+      bestChamp: bestChamp?.champion || null,
+    },
+    macro: {
+      title: 'Primary Leak',
+      verdict: `Your biggest measurable leak is ${primaryLeak}. Current averages: ${payload.avgDeaths ?? '-'} deaths, ${payload.avgCsPerMin ?? '-'} CS/min, ${payload.avgKda ?? '-'} KDA.`,
+      primaryLeak,
+    },
+    fixStrategy: {
+      title: 'Fix MMR Protocol',
+      restrictedPool: pool,
+      antiTilt: 'Stop ranked after 2 losses in a session; take a 20 minute reset before queueing again.',
+      dodgeRules: [
+        'Dodge if your main role is off-role and your champion pool comfort drops.',
+        'Dodge obvious no-CC or full-tilt drafts instead of forcing a low-quality game.',
+      ],
+      threeSteps: [
+        'Play only the restricted pool for the next 20 ranked games.',
+        'Review every death above 6 per game and write the exact avoidable trigger.',
+        'Prioritize 6+ CS/min before roaming unless the fight is guaranteed and nearby.',
+      ],
+    },
+  };
+}
+
+async function getItemMap() {
+  if (!itemMapPromise) {
+    itemMapPromise = (async () => {
+      try {
+        const versions = await fetch('https://ddragon.leagueoflegends.com/api/versions.json', { cache: 'force-cache' }).then(r => r.json());
+        const version = versions?.[0];
+        if (!version) return {};
+        const itemData = await fetch(`https://ddragon.leagueoflegends.com/cdn/${version}/data/en_US/item.json`, { cache: 'force-cache' }).then(r => r.json());
+        return Object.fromEntries(Object.entries(itemData?.data || {}).map(([id, item]) => [Number(id), item.name]));
+      } catch {
+        return {};
+      }
+    })();
+  }
+  return itemMapPromise;
+}
+
+function getParticipant(match, puuid) {
+  return match?.info?.participants?.find(p => p.puuid === puuid) || null;
+}
+
+function getLaneOpponent(match, participant) {
+  if (!participant) return null;
+  const role = participant.teamPosition || participant.individualPosition;
+  return match?.info?.participants?.find(p => p.teamId !== participant.teamId && (p.teamPosition || p.individualPosition) === role) || null;
+}
+
+function formatBuild(participant, itemMap = {}) {
+  if (!participant) return [];
+  return [participant.item0, participant.item1, participant.item2, participant.item3, participant.item4, participant.item5, participant.item6]
+    .filter(id => Number.isFinite(id) && id > 0)
+    .map(id => itemMap[id] || `Item ${id}`);
+}
+
+function buildGameCoaching({ match, impact, keyEvents, targetPuuid, itemMap }) {
+  const participant = getParticipant(match, targetPuuid);
+  const opponent = getLaneOpponent(match, participant);
+  const target = impact?.target;
+  const build = formatBuild(participant, itemMap);
+  const champion = participant?.championName || target?.champion || 'your champion';
+  const opponentChampion = opponent?.championName || 'your lane opponent';
+  const durationMin = (match?.info?.gameDuration || 1) / 60;
+  const turretDamage = participant?.damageDealtToTurrets || participant?.damageDealtToBuildings || 0;
+  const turretDamageText = Math.round(turretDamage).toLocaleString('en-US');
+  const objDamage = participant?.damageDealtToObjectives || 0;
+  const deaths = participant?.deaths || target?.deaths || 0;
+  const csPerMin = target?.csPerMin || 0;
+  const kp = Math.round((target?.killParticipation || 0) * 100);
+  const damageShare = Math.round((target?.damageShare || 0) * 100);
+  const negativeEvents = keyEvents.filter(e => e.delta < 0 && e.targetInvolved);
+  const positiveEvents = keyEvents.filter(e => e.delta > 0 && e.targetInvolved);
+  const hasTowerDive = negativeEvents.some(e => e.tag === 'TOWER DIVE');
+  const hasShutdownDeath = negativeEvents.some(e => e.tag === 'SHUTDOWN DEATH');
+  const hasCaughtAlone = negativeEvents.some(e => e.tag === 'CAUGHT ALONE');
+
+  const didWell = [];
+  if (turretDamage >= 3000) {
+    didWell.push({
+      title: 'Sidelane pressure',
+      body: `You dealt ${turretDamageText} turret damage on ${champion}. That is real map pressure and it shows you understood how to attack structures instead of only chasing kills.`,
+    });
+  }
+  if (csPerMin >= 6.5) {
+    didWell.push({
+      title: 'Consistent farming',
+      body: `${csPerMin.toFixed(1)} CS/min over ${Math.round(durationMin)} minutes is a strong baseline, especially while still participating in fights.`,
+    });
+  }
+  if (kp >= 55 || damageShare >= 24) {
+    didWell.push({
+      title: 'Fight impact',
+      body: `${kp}% kill participation and ${damageShare}% team damage share means you were involved in the game plan instead of being invisible.`,
+    });
+  }
+  if (positiveEvents.length > 0) {
+    didWell.push({
+      title: 'Created winning moments',
+      body: `Your best event was at ${positiveEvents[0].time}: ${positiveEvents[0].summary}. That kind of timing is what converts pressure into a won fight.`,
+    });
+  }
+  if (didWell.length === 0) {
+    didWell.push({
+      title: 'You stayed playable',
+      body: `Your impact score was ${target?.impactScore ?? '-'}, so this was not a total collapse. The next step is turning stable moments into cleaner win conditions.`,
+    });
+  }
+
+  const improvements = [];
+  if (deaths >= 7) {
+    improvements.push({
+      title: 'Death discipline',
+      body: `${deaths} deaths is the biggest leak in this match. On ${champion}, every death removes your ability to pressure fog, threaten flanks, and punish side waves.`,
+    });
+  }
+  if (hasTowerDive) {
+    improvements.push({
+      title: 'The tragic art of tower diving CC',
+      body: `One of your worst events was a tower-dive style death. Do not dive champions like ${opponentChampion} unless their hard CC is down, the kill is guaranteed, and your exit path is already planned.`,
+    });
+  }
+  if (hasShutdownDeath) {
+    improvements.push({
+      title: 'Protect shutdown gold',
+      body: 'You gave away shutdown value. When you are worth extra gold, your job changes: push the wave, disappear, and make the enemy answer pressure without getting a free payout.',
+    });
+  }
+  if (hasCaughtAlone) {
+    improvements.push({
+      title: 'Stop showing too long in side lane',
+      body: `Your side pressure only works if you vanish after the wave crashes. Staying visible gives the enemy jungle and support a clean collapse timer.`,
+    });
+  }
+  if (csPerMin < 5.5) {
+    improvements.push({
+      title: 'Farm before coin flips',
+      body: `${csPerMin.toFixed(1)} CS/min is low. Before taking a low-percentage roam, catch the guaranteed wave and keep your item curve alive.`,
+    });
+  }
+  if (improvements.length === 0) {
+    improvements.push({
+      title: 'Sharper conversion',
+      body: 'The big improvement is conversion: after you win pressure, immediately turn it into vision, plates, towers, jungle camps, or objective setup.',
+    });
+  }
+
+  const buildScore = Math.round(Math.max(4, Math.min(10, 7 + (deaths <= 5 ? 1 : 0) + (csPerMin >= 6.5 ? 1 : 0) - (deaths >= 8 ? 1 : 0))));
+  const buildPath = build.length > 0 ? build.join(' -> ') : 'No item build detected';
+  const buildVerdict = build.length > 0
+    ? `Your build path was ${buildPath}. The structure is playable; the bigger issue in this review is execution around deaths and map timing rather than raw itemization.`
+    : 'I could not read a full item build from the match payload, so this review focuses on gameplay patterns.';
+
+  const performanceVerdict = `Impact score ${target?.impactScore ?? '-'} (${target?.impactLabel || 'Unknown'}). You showed ${didWell[0].title.toLowerCase()}, but ${improvements[0].title.toLowerCase()} kept this from being a clean carry game.`;
+  const takeaways = [
+    negativeEvents[0] ? `Review ${negativeEvents[0].time}: ${negativeEvents[0].summary}. That is the first mistake to remove.` : 'Review your first death and identify the cooldown or vision mistake that caused it.',
+    deaths >= 7 ? 'Set a hard rule: after 2 avoidable deaths, stop forcing fights and play only wave/objective timers.' : 'Keep deaths under 5 while maintaining your pressure pattern.',
+    csPerMin < 6 ? 'Raise your floor to 6 CS/min before judging whether your roams are worth it.' : 'Keep your farming baseline while using fog to threaten rotations.',
+    'Before every side-lane push, ask: who can collapse, what wall is my exit, and what objective does this pressure unlock?',
+  ];
+
+  return {
+    source: 'local_game_review',
+    whatYouDidWell: didWell.slice(0, 3),
+    areasForImprovement: improvements.slice(0, 4),
+    itemBuildReview: {
+      buildPath,
+      verdict: buildVerdict,
+      score: buildScore,
+    },
+    performance: {
+      label: target?.impactLabel || 'Unknown',
+      verdict: performanceVerdict,
+    },
+    keyTakeaways: takeaways,
+  };
 }
 
 async function handleAnalyze(body) {
@@ -68,12 +335,17 @@ async function handleAnalyze(body) {
   }
 
   // Resolve cluster: either explicit cluster (americas/asia/europe) or derive from platform
-  let accountCluster = cluster;
+  let accountCluster = typeof cluster === 'string' ? cluster.toLowerCase().trim() : cluster;
   let knownPlatform = null;
   if (!accountCluster && region) {
-    if (CLUSTERS.includes(region)) accountCluster = region;
-    else if (REGIONS.includes(region)) { accountCluster = null; knownPlatform = region; }
+    const normalizedCluster = typeof region === 'string' ? region.toLowerCase().trim() : region;
+    const normalizedPlatform = typeof region === 'string' ? region.toUpperCase().trim() : region;
+    if (CLUSTERS.includes(normalizedCluster)) accountCluster = normalizedCluster;
+    else if (REGIONS.includes(normalizedPlatform)) { accountCluster = null; knownPlatform = normalizedPlatform; }
     else return json({ error: 'INVALID_REGION', supported: { clusters: CLUSTERS, platforms: REGIONS } }, 400);
+  }
+  if (accountCluster && !CLUSTERS.includes(accountCluster)) {
+    return json({ error: 'INVALID_REGION', supported: { clusters: CLUSTERS, platforms: REGIONS } }, 400);
   }
   if (!accountCluster && !knownPlatform) accountCluster = 'americas'; // sensible default
 
@@ -119,7 +391,7 @@ async function handleAnalyze(body) {
   }
 
   // 4. Match details chunked
-  const matches = await fetchMatchesChunked(matchIds, region);
+  const matches = await fetchMatchesChunked(matchIds, platform);
   const validMatches = matches.filter(m => !m._error && m.info);
 
   // 5. Extract stats
@@ -129,6 +401,10 @@ async function handleAnalyze(body) {
       if (s) fillDamageShare(s, m, puuid);
       return s;
     })
+    .filter(Boolean)
+    .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+  const matchImpacts = validMatches
+    .map(m => analyzeMatchImpact(m, puuid))
     .filter(Boolean)
     .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
 
@@ -150,11 +426,14 @@ async function handleAnalyze(body) {
           puuid,
           gameName: account.gameName,
           tagLine: account.tagLine,
+          account,
           region: platform,
           platform,
           cluster: accountCluster,
           soloEntry,
           mmr,
+          matchStats,
+          matchImpacts,
           champPool,
           lastAnalyzed: new Date(),
         },
@@ -172,35 +451,49 @@ async function handleAnalyze(body) {
     soloEntry,
     mmr,
     matchStats,
+    matchImpacts,
     champPool,
     mastery,
   });
 }
 
 async function handleCoach(body) {
-  const { puuid } = body;
+  const { puuid, profile: clientProfile } = body;
   if (!puuid) return json({ error: 'MISSING_PUUID' }, 400);
-  const db = await getDb();
-  const profile = await db.collection('profiles').findOne({ puuid });
-  if (!profile) return json({ error: 'PROFILE_NOT_FOUND', message: 'Run /analyze first.' }, 404);
+  let db = null;
+  let profile = clientProfile && clientProfile.puuid === puuid ? clientProfile : null;
 
-  // Build compact payload for LLM (token-efficient)
-  const matchStats = await db.collection('profiles').findOne({ puuid });
-  // We stored everything in profile; but matchStats aren't there. Rebuild from cached matches.
-  const matchDocs = await db.collection('matches')
-    .find({ 'data.metadata.participants': puuid })
-    .limit(20)
-    .toArray();
-  const stats = matchDocs
-    .map(md => extractParticipantStats(md.data, puuid))
-    .filter(Boolean)
+  try {
+    db = await getDb();
+    const storedProfile = await db.collection('profiles').findOne({ puuid });
+    if (storedProfile) profile = storedProfile;
+  } catch {
+    // If Mongo is unavailable, the dashboard can still provide the fresh analysis payload.
+  }
+
+  if (!profile) {
+    return json({ error: 'PROFILE_NOT_FOUND', message: 'Run /analyze first.' }, 404);
+  }
+
+  // Build compact payload for LLM (token-efficient).
+  let stats = Array.isArray(profile.matchStats) ? profile.matchStats : [];
+  if (stats.length === 0 && db) {
+    const matchDocs = await db.collection('matches')
+      .find({ 'data.metadata.participants': puuid })
+      .limit(20)
+      .toArray();
+    stats = matchDocs
+      .map(md => extractParticipantStats(md.data, puuid))
+      .filter(Boolean);
+  }
+  stats = stats
     .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
     .slice(0, 20);
 
   const payload = {
     puuid,
-    gameName: profile.gameName,
-    tagLine: profile.tagLine,
+    gameName: profile.gameName || profile.account?.gameName,
+    tagLine: profile.tagLine || profile.account?.tagLine,
     rank: profile.soloEntry
       ? `${profile.soloEntry.tier} ${profile.soloEntry.rank} ${profile.soloEntry.leaguePoints}LP`
       : 'Unranked',
@@ -225,8 +518,11 @@ async function handleCoach(body) {
     })),
   };
 
-  const coaching = await callAiCoach(payload);
-  if (!coaching.error) {
+  let coaching = await callAiCoach(payload);
+  if (coaching.error) {
+    coaching = buildLocalCoaching(payload, coaching.error);
+  }
+  if (!coaching.error && db) {
     await db.collection('coaching_sessions').insertOne({
       puuid,
       coaching,
@@ -237,17 +533,111 @@ async function handleCoach(body) {
   return json({ coaching, context: payload });
 }
 
+async function handleGameReview(body) {
+  const { puuid, matchId, platform, profile } = body;
+  if (!puuid || !matchId) {
+    return json({ error: 'MISSING_FIELDS', message: 'puuid and matchId required' }, 400);
+  }
+  const resolvedPlatform = (platform || profile?.platform || profile?.region || '').toUpperCase();
+  if (!resolvedPlatform || !REGIONS.includes(resolvedPlatform)) {
+    return json({ error: 'INVALID_REGION', supported: { platforms: REGIONS } }, 400);
+  }
+
+  const [match, timeline, itemMap] = await Promise.all([
+    getMatchDetail(matchId, resolvedPlatform),
+    getMatchTimeline(matchId, resolvedPlatform).catch(() => null),
+    getItemMap(),
+  ]);
+  const impact = analyzeMatchImpact(match, puuid);
+  const keyEvents = timeline ? buildKeyGameEvents(match, timeline, puuid, 8) : [];
+  const rank = profile?.soloEntry
+    ? `${profile.soloEntry.tier} ${profile.soloEntry.rank} ${profile.soloEntry.leaguePoints}LP`
+    : undefined;
+  const highEloReferences = await Promise.race([
+    getHighEloBuildReferences({
+      match,
+      targetPuuid: puuid,
+      platform: resolvedPlatform,
+      itemCatalog: itemMap,
+      maxPlayers: 4,
+      maxMatches: 10,
+    }),
+    new Promise(resolve => setTimeout(() => resolve([]), 12000)),
+  ]).catch(() => []);
+  const itemBuildReview = analyzeItemBuild({
+    match,
+    timeline,
+    targetPuuid: puuid,
+    itemCatalog: itemMap,
+    highEloReferences,
+    rank,
+  });
+  const advancedAnalysis = processMatchAnalysis({
+    match,
+    timeline,
+    targetPuuid: puuid,
+    platform: resolvedPlatform,
+    rank,
+  });
+  advancedAnalysis.itemBuildReview = itemBuildReview;
+  const coaching = {
+    ...buildGameCoaching({ match, impact, keyEvents, targetPuuid: puuid, itemMap }),
+    itemBuildReview,
+    aiCoachSummary: advancedAnalysis.aiCoachSummary,
+  };
+
+  try {
+    const db = await getDb();
+    await db.collection('match_analyses').updateOne(
+      { matchId, puuid },
+      {
+        $set: {
+          matchId,
+          puuid,
+          platform: resolvedPlatform,
+          rawMatch: match,
+          rawTimeline: timeline,
+          processedAnalysis: compactAnalysisForStorage(advancedAnalysis),
+          playerPerformanceScores: advancedAnalysis.playerPerformanceScores,
+          winProbabilityTimeline: advancedAnalysis.winProbabilityByMinute,
+          detectedMistakes: advancedAnalysis.topMistakes,
+          aiCoachOutput: advancedAnalysis.aiCoachSummary,
+          itemBuildReview,
+          recurringWeaknesses: advancedAnalysis.recurringWeaknesses,
+          updatedAt: new Date(),
+        },
+        $setOnInsert: { createdAt: new Date() },
+      },
+      { upsert: true }
+    );
+  } catch {
+    // MongoDB is a cache/persistence layer; the game review should still work without it.
+  }
+
+  return json({
+    matchId,
+    platform: resolvedPlatform.toLowerCase(),
+    impact,
+    keyEvents,
+    coaching,
+    advancedAnalysis,
+  });
+}
+
 export async function GET(request, { params }) {
   const segs = params?.path || [];
   const path = '/' + segs.join('/');
   if (path === '/health') return json({ ok: true, ts: Date.now() });
-  if (path === '/regions') return json({ regions: REGIONS });
+  if (path === '/regions') return json({ clusters: CLUSTERS, platforms: REGIONS });
   if (path.startsWith('/profile/')) {
     const puuid = segs[1];
     const db = await getDb();
     const profile = await db.collection('profiles').findOne({ puuid });
     if (!profile) return json({ error: 'NOT_FOUND' }, 404);
     delete profile._id;
+    if (!profile.account) {
+      profile.account = { gameName: profile.gameName, tagLine: profile.tagLine, puuid };
+    }
     return json(profile);
   }
   return json({ error: 'NOT_FOUND', path }, 404);
@@ -261,6 +651,7 @@ export async function POST(request, { params }) {
   try {
     if (path === '/analyze') return await handleAnalyze(body);
     if (path === '/coach') return await handleCoach(body);
+    if (path === '/game-review') return await handleGameReview(body);
     return json({ error: 'NOT_FOUND', path }, 404);
   } catch (err) {
     console.error('API error:', err);

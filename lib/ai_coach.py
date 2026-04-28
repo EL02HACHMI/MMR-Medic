@@ -5,11 +5,18 @@ import os
 import json
 import asyncio
 import uuid
-from dotenv import load_dotenv
+from pathlib import Path
 
-load_dotenv('/app/.env')
+try:
+    from dotenv import load_dotenv
+except ImportError:
+    load_dotenv = None
 
-from emergentintegrations.llm.chat import LlmChat, UserMessage
+if load_dotenv:
+    project_root = Path(__file__).resolve().parents[1]
+    load_dotenv(project_root / '.env.local')
+    load_dotenv(project_root / '.env')
+    load_dotenv('/app/.env')
 
 SYSTEM_PROMPT = """You are MMR-Medic, an elite League of Legends rank coach specializing in fixing ruined MMR.
 You analyze raw performance data and produce a brutally honest, actionable prescription.
@@ -44,6 +51,11 @@ async def main():
     api_key = os.environ.get('EMERGENT_LLM_KEY')
     if not api_key:
         print(json.dumps({'error': 'EMERGENT_LLM_KEY_MISSING'}))
+        return
+    try:
+        from emergentintegrations.llm.chat import LlmChat, UserMessage
+    except ImportError as exc:
+        print(json.dumps({'error': 'AI_DEPENDENCY_MISSING', 'message': str(exc)}))
         return
     session_id = data.get('puuid', str(uuid.uuid4()))[:32]
     chat = LlmChat(

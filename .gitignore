@@ -8,3 +8,7 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
+.next-dev-*.log
+__pycache__/
+*.pyc
+.tmp-tests/
