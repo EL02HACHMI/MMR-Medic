@@ -1000,12 +1000,40 @@ function AiCoachSummarySection({ analysis }) {
   );
 }
 
+function ItemIcon({ item, size = 28 }) {
+  if (!item?.iconUrl) {
+    return (
+      <div
+        className="flex items-center justify-center rounded bg-slate-800 text-[10px] text-slate-400"
+        style={{ width: size, height: size }}
+      >
+        ?
+      </div>
+    );
+  }
+  return (
+    <img
+      src={item.iconUrl}
+      alt={item.name || 'item'}
+      width={size}
+      height={size}
+      className="rounded border border-white/10 bg-slate-800 object-cover"
+      loading="lazy"
+    />
+  );
+}
+
 function BuildItemChip({ item, highlight = false }) {
   if (!item) return null;
   return (
     <div className={`min-w-0 rounded-md border px-3 py-2 ${highlight ? 'border-cyan-500/40 bg-cyan-500/10' : 'border-white/10 bg-slate-900/60'}`}>
-      <div className="truncate text-sm font-medium text-slate-100">{item.name}</div>
-      {item.minute != null && <div className="text-xs text-slate-500">{item.minute}m</div>}
+      <div className="flex items-center gap-2">
+        <ItemIcon item={item} />
+        <div className="min-w-0">
+          <div className="truncate text-sm font-medium text-slate-100">{item.name}</div>
+          {item.minute != null && <div className="text-xs text-slate-500">{item.minute}m</div>}
+        </div>
+      </div>
     </div>
   );
 }
@@ -1023,25 +1051,46 @@ function BuildPath({ title, items = [], tone = 'cyan' }) {
   );
 }
 
+function CompactItemRow({ items = [] }) {
+  if (!items.length) return null;
+  return (
+    <div className="mt-2 flex flex-wrap gap-2">
+      {items.slice(0, 6).map((item, i) => (
+        <div key={`${item.itemId}-${i}`} className="flex items-center gap-2 rounded-md border border-white/10 bg-slate-900/60 px-2 py-1.5">
+          <ItemIcon item={item} size={20} />
+          <span className="max-w-[120px] truncate text-xs text-slate-300">{item.name}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function BuildTimeline({ items = [], optimal = [], highEloSample = 0 }) {
   const optimalIds = new Set(optimal.map(item => item.itemId));
   const recommendedLabel = highEloSample > 0 ? 'High-elo standard' : 'Recommended';
   return (
     <div>
       <div className="mb-2 text-xs font-semibold uppercase text-slate-500">Item purchase timeline</div>
-      <div className="flex gap-2 overflow-x-auto pb-2">
-        {items.slice(0, 12).map((item, i) => {
-          const recommended = optimalIds.has(item.itemId);
-          return (
-            <div key={`${item.itemId}-${item.timestamp || i}`} className={`min-w-[140px] rounded-md border p-3 ${recommended ? 'border-emerald-500/30 bg-emerald-500/10' : 'border-white/10 bg-slate-900/60'}`}>
-              <div className="text-xs text-slate-500">{item.minute != null ? `${item.minute}m` : `#${i + 1}`}</div>
-              <div className="mt-1 truncate text-sm font-medium text-slate-100">{String(item.name || '').replace(/\s\(\d+:\d+\)$/, '')}</div>
-              <Badge variant="outline" className={`mt-2 ${recommended ? 'text-emerald-400' : 'text-amber-400'}`}>
-                {recommended ? recommendedLabel : 'Check order'}
-              </Badge>
-            </div>
-          );
-        })}
+      <div className="relative">
+        <div className="pointer-events-none absolute inset-y-0 left-0 z-10 w-10 bg-gradient-to-r from-slate-950/90 to-transparent" />
+        <div className="pointer-events-none absolute inset-y-0 right-0 z-10 w-10 bg-gradient-to-l from-slate-950/90 to-transparent" />
+        <div className="timeline-scrollbar flex snap-x snap-mandatory gap-2 overflow-x-auto pb-3 pr-2">
+          {items.slice(0, 12).map((item, i) => {
+            const recommended = optimalIds.has(item.itemId);
+            return (
+              <div key={`${item.itemId}-${item.timestamp || i}`} className={`min-w-[150px] snap-start rounded-md border p-3 transition-colors ${recommended ? 'border-emerald-500/30 bg-emerald-500/10' : 'border-white/10 bg-slate-900/60 hover:bg-slate-900/80'}`}>
+                <div className="text-xs text-slate-500">{item.minute != null ? `${item.minute}m` : `#${i + 1}`}</div>
+                <div className="mt-1 flex items-center gap-2">
+                  <ItemIcon item={item} size={24} />
+                  <div className="truncate text-sm font-medium text-slate-100">{String(item.name || '').replace(/\s\(\d+:\d+\)$/, '')}</div>
+                </div>
+                <Badge variant="outline" className={`mt-2 ${recommended ? 'text-emerald-400' : 'text-amber-400'}`}>
+                  {recommended ? recommendedLabel : 'Check order'}
+                </Badge>
+              </div>
+            );
+          })}
+        </div>
       </div>
     </div>
   );
@@ -1144,7 +1193,10 @@ function ItemBuildReviewSection({ review }) {
           <div className="space-y-2">
             {(review.coreItems || []).slice(0, 5).map(item => (
               <div key={item.itemId} className="flex items-center justify-between gap-3 text-sm">
-                <span className="truncate text-slate-200">{item.name}</span>
+                <span className="flex min-w-0 items-center gap-2">
+                  <ItemIcon item={item} size={22} />
+                  <span className="truncate text-slate-200">{item.name}</span>
+                </span>
                 <span className="text-xs text-slate-500">
                   {item.games > 0 ? `${Math.round(item.pickRate * 100)}% pick - ${Math.round(item.winRate * 100)}% WR` : 'composition fallback'}
                 </span>
@@ -1159,11 +1211,37 @@ function ItemBuildReviewSection({ review }) {
               <div key={path.name} className="text-sm">
                 <div className="font-medium text-slate-100">{path.name}</div>
                 <p className="text-slate-400">{path.reasoning}</p>
+                <CompactItemRow items={path.items || []} />
               </div>
             ))}
           </div>
         </div>
       </div>
+
+      {(review.invalidSuggestionsRemoved || []).length > 0 && (
+        <div className="mt-4 rounded-md border border-rose-500/20 bg-rose-500/10 p-3">
+          <div className="mb-2 text-xs font-semibold uppercase text-rose-300">Invalid suggestions removed</div>
+          <div className="space-y-2">
+            {(review.invalidSuggestionsRemoved || []).slice(0, 6).map((row, idx) => (
+              <div key={`${row.item}-${idx}`} className="text-sm">
+                <div className="font-medium text-slate-100">{row.item}</div>
+                <p className="text-slate-300">{row.reason}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {review.reasoning && (
+        <div className="mt-4 rounded-md border border-cyan-500/20 bg-cyan-500/10 p-3">
+          <div className="mb-2 text-xs font-semibold uppercase text-cyan-300">Correct item logic</div>
+          <p className="text-sm text-slate-200">{review.reasoning.championIdentity}</p>
+          <p className="mt-1 text-sm text-slate-300">{review.reasoning.enemyCompRead}</p>
+          <p className="mt-1 text-sm text-slate-300">{review.reasoning.matchupLogic}</p>
+          <p className="mt-1 text-sm text-slate-200">{review.reasoning.highEloCoachExplanation}</p>
+          {review.nextGameRule && <p className="mt-2 text-xs text-cyan-200">Next game rule: {review.nextGameRule}</p>}
+        </div>
+      )}
 
       {review.highElo?.notes?.length > 0 && (
         <div className="mt-4 rounded-md border border-amber-500/20 bg-amber-500/10 p-3 text-xs text-amber-200">

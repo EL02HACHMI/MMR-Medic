@@ -9,7 +9,12 @@ import type { SimilarMatchReference } from './analyticsTypes';
 import { analyzeEnemyComposition, laneOpponent, rankBracketFromEntry, referenceFromMatch, topSimilarReferences } from './itemBuildAnalyzer';
 import { buildTimelineContext } from './timelineProcessor';
 
-type ItemCatalog = Record<number, string | { name?: string; tags?: string[] }>;
+type ItemCatalog = Record<number, string | { name?: string; tags?: string[]; iconUrl?: string }>;
+type CacheEntry = { expiresAt: number; data: SimilarMatchReference[] };
+
+const MEMORY_CACHE_TTL_MS = 1000 * 60 * 10;
+const memoryCache = new Map<string, CacheEntry>();
+const inFlight = new Map<string, Promise<SimilarMatchReference[]>>();
 
 function cacheKey(input: {
   platform: string;
@@ -39,6 +44,10 @@ async function resolveEntryPuuid(entry: any, platform: string): Promise<string |
 }
 
 async function cachedReferences(key: string): Promise<SimilarMatchReference[]> {
+  const mem = memoryCache.get(key);
+  if (mem && mem.expiresAt > Date.now()) {
+    return mem.data;
+  }
   try {
     const db = await getDb();
     const doc = await db.collection('high_elo_build_references').findOne({
@@ -53,6 +62,10 @@ async function cachedReferences(key: string): Promise<SimilarMatchReference[]> {
 
 async function writeCachedReferences(key: string, references: SimilarMatchReference[]) {
   if (!references.length) return;
+  memoryCache.set(key, {
+    expiresAt: Date.now() + MEMORY_CACHE_TTL_MS,
+    data: references,
+  });
   try {
     const db = await getDb();
     await db.collection('high_elo_build_references').updateOne(
@@ -63,6 +76,18 @@ async function writeCachedReferences(key: string, references: SimilarMatchRefere
   } catch {
     // Cache is optional.
   }
+}
+
+function dedupeReferences(references: SimilarMatchReference[]): SimilarMatchReference[] {
+  const seen = new Set<string>();
+  const unique: SimilarMatchReference[] = [];
+  for (const ref of references) {
+    const key = `${ref.matchId}:${ref.champion}:${ref.role}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(ref);
+  }
+  return unique;
 }
 
 async function localCachedMatches(input: {
@@ -97,6 +122,17 @@ export async function getHighEloBuildReferences(input: {
   maxPlayers?: number;
   maxMatches?: number;
 }): Promise<SimilarMatchReference[]> {
+  const requestKey = JSON.stringify({
+    matchId: input.match?.metadata?.matchId || 'unknown',
+    targetPuuid: input.targetPuuid,
+    platform: input.platform,
+    maxPlayers: input.maxPlayers ?? 8,
+    maxMatches: input.maxMatches ?? 14,
+  });
+  const active = inFlight.get(requestKey);
+  if (active) return active;
+
+  const task = (async () => {
   const ctx = buildTimelineContext(input.match, null, input.targetPuuid);
   const target = ctx.target;
   const opponent = laneOpponent(input.match, target);
@@ -115,37 +151,46 @@ export async function getHighEloBuildReferences(input: {
   if (fromExactCache.length >= 8) return fromExactCache;
 
   const local = await localCachedMatches({ champion, role, itemCatalog: input.itemCatalog });
-  const references: SimilarMatchReference[] = [...fromExactCache, ...local];
+  const references: SimilarMatchReference[] = dedupeReferences([...fromExactCache, ...local]);
   const maxPlayers = input.maxPlayers ?? 8;
   const maxMatches = input.maxMatches ?? 14;
 
   try {
     const tiers = ['challenger', 'grandmaster', 'master'];
-    const sampledEntries: any[] = [];
-    for (const tier of tiers) {
-      const league = await getHighEloLeague(input.platform, tier);
+    const leagues = await Promise.all(
+      tiers.map(tier => getHighEloLeague(input.platform, tier).catch(() => null))
+    );
+    const sampledEntries: any[] = leagues.flatMap((league, idx) => {
+      const tier = tiers[idx];
       const entries = (league?.entries || [])
         .sort((a: any, b: any) => (b.leaguePoints || 0) - (a.leaguePoints || 0))
         .slice(0, Math.max(4, Math.ceil(maxPlayers / tiers.length)));
-      sampledEntries.push(...entries.map((entry: any) => ({ ...entry, tier: league?.tier || tier.toUpperCase() })));
-      if (sampledEntries.length >= maxPlayers) break;
-    }
+      return entries.map((entry: any) => ({ ...entry, tier: league?.tier || tier.toUpperCase() }));
+    }).slice(0, maxPlayers);
 
-    for (const entry of sampledEntries.slice(0, maxPlayers)) {
-      const puuid = await resolveEntryPuuid(entry, input.platform);
-      if (!puuid) continue;
-      const matchIds = await getRankedSoloMatchIds(puuid, input.platform, 5).catch(() => []);
-      for (const matchId of matchIds) {
+    const resolvedPlayers = await Promise.all(
+      sampledEntries.map(async (entry) => {
+        const puuid = await resolveEntryPuuid(entry, input.platform);
+        if (!puuid) return null;
+        const matchIds = await getRankedSoloMatchIds(puuid, input.platform, 5).catch(() => []);
+        return { entry, puuid, matchIds };
+      })
+    );
+
+    for (const player of resolvedPlayers.filter(Boolean) as Array<{ entry: any; puuid: string; matchIds: string[] }>) {
+      if (references.length >= maxMatches) break;
+      const details = await Promise.all(
+        player.matchIds.slice(0, 5).map(matchId => getMatchDetail(matchId, input.platform).catch(() => null))
+      );
+      for (const match of details) {
         if (references.length >= maxMatches) break;
-        const match = await getMatchDetail(matchId, input.platform).catch(() => null);
-        const participant = match?.info?.participants?.find((p: any) => p.puuid === puuid);
+        const participant = match?.info?.participants?.find((p: any) => p.puuid === player.puuid);
         if (!participant) continue;
         if (participant.championName !== champion) continue;
         if ((participant.teamPosition || participant.individualPosition) !== role) continue;
-        const ref = referenceFromMatch(match, puuid, input.itemCatalog, rankBracketFromEntry(entry));
+        const ref = referenceFromMatch(match, player.puuid, input.itemCatalog, rankBracketFromEntry(player.entry));
         if (ref) references.push(ref);
       }
-      if (references.length >= maxMatches) break;
     }
   } catch {
     // Live high-elo scan is best-effort; cached/current-match heuristics carry the feature.
@@ -157,7 +202,15 @@ export async function getHighEloBuildReferences(input: {
     laneOpponent: opponent?.championName,
     enemyComp: analyzeEnemyComposition(input.match, target.teamId),
   };
-  const ranked = topSimilarReferences(current as any, references, maxMatches);
+  const ranked = topSimilarReferences(current as any, dedupeReferences(references), maxMatches);
   await writeCachedReferences(key, ranked);
   return ranked;
+  })();
+
+  inFlight.set(requestKey, task);
+  try {
+    return await task;
+  } finally {
+    inFlight.delete(requestKey);
+  }
 }

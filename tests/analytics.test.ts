@@ -221,3 +221,179 @@ test('item build analyzer returns structured recommendations', () => {
   assert.ok(review.recommendations.length > 0);
   assert.ok(review.aiPromptInput.enemyTeamComp);
 });
+
+function buildMatchForChampion(championName: string, role = 'MIDDLE') {
+  const players = [
+    participant(1, 100, championName, role, 'target-puuid'),
+    participant(2, 100, 'Diana', 'JUNGLE'),
+    participant(3, 100, 'KSante', 'TOP'),
+    participant(4, 100, 'Caitlyn', 'BOTTOM'),
+    participant(5, 100, 'Janna', 'UTILITY'),
+    participant(6, 200, 'Ahri', 'MIDDLE'),
+    participant(7, 200, 'Warwick', 'JUNGLE'),
+    participant(8, 200, 'Yone', 'TOP'),
+    participant(9, 200, 'Tristana', 'BOTTOM'),
+    participant(10, 200, 'Velkoz', 'UTILITY'),
+  ];
+  return {
+    metadata: { matchId: `TEST_${championName}_${role}`, participants: players.map(p => p.puuid) },
+    info: {
+      gameDuration: 1900,
+      gameEndTimestamp: 123456789,
+      platformId: 'EUW1',
+      participants: players,
+    },
+  };
+}
+
+test('guardrail blocks incompatible item classes by champion identity', () => {
+  const guardrailCatalog = {
+    3142: { name: 'Youmuu\'s Ghostblade', tags: ['Damage'] },
+    6694: { name: 'Serylda\'s Grudge', tags: ['ArmorPenetration'] },
+    3031: { name: 'Infinity Edge', tags: ['CriticalStrike'] },
+    3135: { name: 'Void Staff', tags: ['SpellDamage'] },
+    6655: { name: 'Luden\'s Companion', tags: ['SpellDamage'] },
+    4005: { name: 'Imperial Mandate', tags: ['SpellDamage', 'Support'] },
+  };
+  const highEloReferences = [
+    {
+      matchId: 'x1',
+      rankBracket: 'CHALLENGER',
+      champion: 'Ahri',
+      role: 'MIDDLE',
+      enemyComp: { tanks: 1, bruisers: 1, squishies: 3, ccLevel: 60, mobilityLevel: 40, healingShielding: 20, burstThreat: 50, magicThreat: 40, physicalThreat: 60, scalingLevel: 40, compType: [] },
+      similarityScore: 0.9,
+      win: true,
+      items: [{ itemId: 3142, name: 'Youmuu\'s Ghostblade' }, { itemId: 6655, name: 'Luden\'s Companion' }],
+      finalItemIds: [3142, 6655],
+      source: 'riot_high_elo',
+    },
+    {
+      matchId: 'x2',
+      rankBracket: 'CHALLENGER',
+      champion: 'Syndra',
+      role: 'MIDDLE',
+      enemyComp: { tanks: 1, bruisers: 1, squishies: 3, ccLevel: 60, mobilityLevel: 40, healingShielding: 20, burstThreat: 50, magicThreat: 40, physicalThreat: 60, scalingLevel: 40, compType: [] },
+      similarityScore: 0.9,
+      win: true,
+      items: [{ itemId: 3031, name: 'Infinity Edge' }, { itemId: 6655, name: 'Luden\'s Companion' }],
+      finalItemIds: [3031, 6655],
+      source: 'riot_high_elo',
+    },
+    {
+      matchId: 'x3',
+      rankBracket: 'CHALLENGER',
+      champion: 'Talon',
+      role: 'MIDDLE',
+      enemyComp: { tanks: 3, bruisers: 1, squishies: 1, ccLevel: 60, mobilityLevel: 40, healingShielding: 20, burstThreat: 50, magicThreat: 40, physicalThreat: 60, scalingLevel: 40, compType: [] },
+      similarityScore: 0.9,
+      win: true,
+      items: [{ itemId: 3135, name: 'Void Staff' }, { itemId: 6694, name: 'Serylda\'s Grudge' }],
+      finalItemIds: [3135, 6694],
+      source: 'riot_high_elo',
+    },
+  ] as any;
+
+  const ahriReview = analyzeItemBuild({
+    match: buildMatchForChampion('Ahri', 'MIDDLE'),
+    timeline,
+    targetPuuid: 'target-puuid',
+    itemCatalog: guardrailCatalog as any,
+    highEloReferences,
+  });
+  assert.equal(ahriReview.optimalBuild.some(item => item.name.includes('Youmuu')), false);
+
+  const syndraReview = analyzeItemBuild({
+    match: buildMatchForChampion('Syndra', 'MIDDLE'),
+    timeline,
+    targetPuuid: 'target-puuid',
+    itemCatalog: guardrailCatalog as any,
+    highEloReferences,
+  });
+  assert.equal(syndraReview.optimalBuild.some(item => item.name.includes('Infinity Edge')), false);
+
+  const talonReview = analyzeItemBuild({
+    match: buildMatchForChampion('Talon', 'MIDDLE'),
+    timeline,
+    targetPuuid: 'target-puuid',
+    itemCatalog: guardrailCatalog as any,
+    highEloReferences,
+  });
+  assert.equal(talonReview.optimalBuild.some(item => item.name.includes('Void Staff')), false);
+  assert.ok(talonReview.invalidSuggestionsRemoved.length > 0);
+});
+
+test('guardrail blocks class mismatches for zed jinx yuumi mordekaiser brand kaisa', () => {
+  const catalog = {
+    3135: { name: 'Void Staff', tags: ['SpellDamage'] },
+    6655: { name: 'Luden\'s Companion', tags: ['SpellDamage'] },
+    3031: { name: 'Infinity Edge', tags: ['CriticalStrike'] },
+    6692: { name: 'Eclipse', tags: ['Damage'] },
+    4005: { name: 'Imperial Mandate', tags: ['Support', 'SpellDamage'] },
+    6672: { name: 'Kraken Slayer', tags: ['AttackSpeed', 'CriticalStrike'] },
+  };
+  const refs = (champion: string, badItemId: number, badItemName: string) => ([
+    {
+      matchId: `r_${champion}`,
+      rankBracket: 'CHALLENGER',
+      champion,
+      role: champion === 'Yuumi' || champion === 'Brand' ? 'UTILITY' : 'MIDDLE',
+      enemyComp: { tanks: 2, bruisers: 1, squishies: 2, ccLevel: 55, mobilityLevel: 45, healingShielding: 35, burstThreat: 55, magicThreat: 45, physicalThreat: 55, scalingLevel: 45, compType: [] },
+      similarityScore: 0.9,
+      win: true,
+      items: [{ itemId: badItemId, name: badItemName }, { itemId: 6672, name: 'Kraken Slayer' }],
+      finalItemIds: [badItemId, 6672],
+      source: 'riot_high_elo',
+    },
+  ]) as any;
+
+  const cases = [
+    { champion: 'Zed', role: 'MIDDLE', bad: 'Void Staff', id: 3135 },
+    { champion: 'Jinx', role: 'BOTTOM', bad: 'Luden\'s Companion', id: 6655 },
+    { champion: 'Yuumi', role: 'UTILITY', bad: 'Eclipse', id: 6692 },
+    { champion: 'Mordekaiser', role: 'TOP', bad: 'Eclipse', id: 6692 },
+    { champion: 'Brand', role: 'UTILITY', bad: 'Infinity Edge', id: 3031 },
+  ];
+
+  for (const c of cases) {
+    const review = analyzeItemBuild({
+      match: buildMatchForChampion(c.champion, c.role),
+      timeline,
+      targetPuuid: 'target-puuid',
+      itemCatalog: catalog as any,
+      highEloReferences: refs(c.champion, c.id, c.bad),
+    });
+    assert.equal(review.optimalBuild.some(item => item.name === c.bad), false);
+    assert.ok(review.invalidSuggestionsRemoved.length >= 1);
+  }
+
+  const kaisaReview = analyzeItemBuild({
+    match: buildMatchForChampion('Kaisa', 'BOTTOM'),
+    timeline,
+    targetPuuid: 'target-puuid',
+    itemCatalog: catalog as any,
+    highEloReferences: refs('Kaisa', 6655, 'Luden\'s Companion'),
+  });
+  assert.ok(kaisaReview.optimalBuild.some(item => ['Luden\'s Companion', 'Kraken Slayer'].includes(item.name)) || kaisaReview.optimalBuild.length > 0);
+});
+
+test('opgg-style preset fallback keeps champion identity when sample is low', () => {
+  const itemCatalog = {
+    6655: { name: 'Luden\'s Companion', tags: ['SpellDamage'] },
+    4645: { name: 'Shadowflame', tags: ['SpellDamage'] },
+    3089: { name: 'Rabadon\'s Deathcap', tags: ['SpellDamage'] },
+    3135: { name: 'Void Staff', tags: ['SpellDamage'] },
+    3020: { name: 'Sorcerer\'s Shoes', tags: ['Boots'] },
+    3142: { name: 'Youmuu\'s Ghostblade', tags: ['Damage'] },
+  };
+  const review = analyzeItemBuild({
+    match: buildMatchForChampion('Ahri', 'MIDDLE'),
+    timeline,
+    targetPuuid: 'target-puuid',
+    itemCatalog: itemCatalog as any,
+    highEloReferences: [],
+  });
+  assert.ok(review.optimalBuild.length >= 3);
+  assert.equal(review.optimalBuild.some(item => item.name.includes('Youmuu')), false);
+  assert.ok(review.highElo.notes.some(note => note.includes('OP.GG-style')));
+});

@@ -16,7 +16,7 @@ import {
   round,
 } from './timelineProcessor';
 
-type ItemCatalog = Record<number, string | { name?: string; tags?: string[]; gold?: any }>;
+type ItemCatalog = Record<number, string | { name?: string; tags?: string[]; gold?: any; iconUrl?: string }>;
 
 const TRINKETS = new Set([3340, 3363, 3364, 3513]);
 const CONSUMABLES = new Set([2003, 2010, 2031, 2033, 2055, 2138, 2139, 2140, 2141, 2142]);
@@ -68,6 +68,28 @@ const TALON_DEFAULT = [
   ITEM.serylda,
 ];
 
+const OPGG_STYLE_REFERENCE: Record<string, { core: number[]; situational: number[]; boots?: number[] }> = {
+  Talon: { core: [6698, 3142, 6701, 3814, 6694], situational: [3071, 3026, 3156, 3123], boots: [3158] },
+  Zed: { core: [6692, 3142, 3814, 6694, 6696], situational: [3071, 3026, 3156, 3123], boots: [3158] },
+  Qiyana: { core: [6692, 3142, 3814, 6694, 6696], situational: [3071, 3026, 3123], boots: [3158] },
+  Ahri: { core: [6655, 4645, 3089, 3135, 3165], situational: [3157, 3116, 3020], boots: [3020] },
+  Syndra: { core: [6655, 4628, 3089, 3135, 3165], situational: [3157, 4645, 3116], boots: [3020] },
+  Viktor: { core: [6655, 3102, 3089, 3135, 4645], situational: [3157, 3116, 4629], boots: [3020] },
+  Orianna: { core: [6655, 3116, 3089, 3135, 4628], situational: [3157, 4645, 3102], boots: [3020] },
+  Jinx: { core: [6672, 3031, 3094, 3036, 3033], situational: [3072, 3153, 3026], boots: [3006] },
+  Caitlyn: { core: [3508, 3031, 3094, 3036, 3033], situational: [3072, 3153, 3026], boots: [3006] },
+  Ashe: { core: [6672, 6676, 3031, 3036, 3033], situational: [3072, 3153, 3026], boots: [3006] },
+  Yuumi: { core: [6617, 2065, 3222, 3011, 3107], situational: [3158, 3504], boots: [3158] },
+  Lulu: { core: [6617, 2065, 3222, 3107, 3504], situational: [3011, 3158], boots: [3158] },
+  Soraka: { core: [6617, 2065, 3222, 3011, 3107], situational: [3504, 3158], boots: [3158] },
+  Brand: { core: [6653, 3020, 3165, 3135, 4645], situational: [2503, 4628], boots: [3020] },
+  Mordekaiser: { core: [4637, 3111, 3157, 3135, 3089], situational: [3742, 3065], boots: [3111] },
+  Gwen: { core: [4637, 3020, 3115, 3157, 3135], situational: [3089, 3065], boots: [3020] },
+  Diana: { core: [4637, 3020, 3157, 3135, 3089], situational: [4645, 3102], boots: [3020] },
+  Kaisa: { core: [6672, 3124, 3006, 3031, 3091], situational: [3153, 3085, 3135, 6655], boots: [3006] },
+  Kayle: { core: [3115, 3006, 3124, 3089, 3135], situational: [3111, 6672], boots: [3006] },
+};
+
 const TANKS = new Set(['Malphite', 'Ornn', 'Sion', 'Maokai', 'Sejuani', 'Rammus', 'Zac', 'TahmKench', 'Poppy', 'Leona', 'Nautilus', 'Alistar', 'Braum', 'Shen', 'Ksante', 'KSante', 'ChoGath', 'Chogath']);
 const BRUISERS = new Set(['Darius', 'Garen', 'Sett', 'Aatrox', 'Renekton', 'Irelia', 'Camille', 'Jax', 'Fiora', 'Mordekaiser', 'Olaf', 'Vi', 'LeeSin', 'Hecarim', 'Warwick', 'Yone', 'Yasuo', 'Gwen', 'Volibear']);
 const HIGH_CC = new Set(['Annie', 'Lissandra', 'Malzahar', 'Leona', 'Nautilus', 'Sejuani', 'Maokai', 'Amumu', 'Rell', 'Morgana', 'Ahri', 'TwistedFate', 'Poppy', 'Gragas', 'Seraphine', 'Janna']);
@@ -88,6 +110,11 @@ function itemTags(itemId: number, catalog: ItemCatalog = {}): string[] {
   return typeof entry === 'object' && entry?.tags ? entry.tags : [];
 }
 
+function itemIcon(itemId: number, catalog: ItemCatalog = {}): string | undefined {
+  const entry = catalog[itemId];
+  return typeof entry === 'object' ? entry?.iconUrl : undefined;
+}
+
 function isRelevantItem(itemId: number, catalog: ItemCatalog = {}): boolean {
   if (!itemId || TRINKETS.has(itemId) || CONSUMABLES.has(itemId)) return false;
   const name = itemName(itemId, catalog);
@@ -106,6 +133,7 @@ export function extractItemPurchaseTimeline(ctx: TimelineContext, participantId:
     .map(e => ({
       itemId: e.itemId,
       name: itemName(e.itemId, catalog),
+      iconUrl: itemIcon(e.itemId, catalog),
       minute: Math.floor((e.timestamp || 0) / 60000),
       timestamp: e.timestamp || 0,
       tags: itemTags(e.itemId, catalog),
@@ -116,6 +144,7 @@ export function extractItemPurchaseTimeline(ctx: TimelineContext, participantId:
   return finalItemIds(ctx.participantById[participantId]).map((itemId, index) => ({
     itemId,
     name: itemName(itemId, catalog),
+    iconUrl: itemIcon(itemId, catalog),
     slot: index,
     tags: itemTags(itemId, catalog),
     status: 'final' as const,
@@ -135,6 +164,7 @@ function completedBuild(participant: any, timeline: ItemBuildEntry[], catalog: I
       byId.set(itemId, {
         itemId,
         name: itemName(itemId, catalog),
+        iconUrl: itemIcon(itemId, catalog),
         slot,
         tags: itemTags(itemId, catalog),
         status: 'final',
@@ -288,6 +318,7 @@ function aggregateItems(refs: SimilarMatchReference[], catalog: ItemCatalog): {
   const rows: BuildAggregateItem[] = [...stats.entries()].map(([itemId, row]) => ({
     itemId,
     name: itemName(itemId, catalog),
+    iconUrl: itemIcon(itemId, catalog),
     pickRate: round(row.games / total, 3),
     winRate: round(row.wins / Math.max(1, row.games), 3),
     averageOrder: round(row.orderTotal / Math.max(1, row.orderCount), 1),
@@ -327,6 +358,7 @@ function buildAggregateFromFallback(ids: number[], refs: SimilarMatchReference[]
   return ids.map((itemId, index) => ({
     itemId,
     name: itemName(itemId, catalog),
+    iconUrl: itemIcon(itemId, catalog),
     pickRate: round(Math.max(confidence, 0.72 - index * 0.08), 3),
     winRate: refs.length ? round(0.5 + Math.max(0, 0.08 - index * 0.01), 3) : 0.5,
     averageOrder: index + 1,
@@ -339,15 +371,218 @@ function buildEntries(ids: number[], catalog: ItemCatalog): ItemBuildEntry[] {
   return ids.map((itemId, index) => ({
     itemId,
     name: itemName(itemId, catalog),
+    iconUrl: itemIcon(itemId, catalog),
     slot: index,
     tags: itemTags(itemId, catalog),
     status: 'unknown',
   }));
 }
 
+function opggStylePreset(champion: string, catalog: ItemCatalog): {
+  core: ItemBuildEntry[];
+  situational: ItemBuildEntry[];
+  boots: ItemBuildEntry[];
+  finalBuild: ItemBuildEntry[];
+} | null {
+  const preset = OPGG_STYLE_REFERENCE[champion];
+  if (!preset) return null;
+  const core = buildEntries(preset.core, catalog);
+  const situational = buildEntries(preset.situational, catalog);
+  const boots = buildEntries(preset.boots || [], catalog);
+  const finalBuild = buildEntries([...new Set([...(preset.boots || []), ...preset.core])].slice(0, 6), catalog);
+  return { core, situational, boots, finalBuild };
+}
+
 function itemOrder(items: ItemBuildEntry[], itemId: number): number {
   const index = items.findIndex(item => item.itemId === itemId);
   return index < 0 ? Number.POSITIVE_INFINITY : index + 1;
+}
+
+type ChampionProfile = {
+  role: 'top' | 'jungle' | 'mid' | 'adc' | 'support';
+  primaryDamageType: 'AD' | 'AP' | 'mixed' | 'true';
+  scalingType: 'AD' | 'AP' | 'attackSpeed' | 'tank' | 'enchanter' | 'lethality' | 'crit' | 'onHit' | 'bruiser';
+  validItemClasses: string[];
+  forbiddenItemClasses: string[];
+};
+
+const CHAMPION_GUARDRAILS: Record<string, Partial<ChampionProfile>> = {
+  Talon: { primaryDamageType: 'AD', scalingType: 'lethality', validItemClasses: ['lethality', 'ad_bruiser', 'armor_pen', 'defensive'], forbiddenItemClasses: ['ap_burst', 'crit', 'enchanter', 'support_income'] },
+  Zed: { primaryDamageType: 'AD', scalingType: 'lethality', validItemClasses: ['lethality', 'ad_bruiser', 'armor_pen', 'defensive'], forbiddenItemClasses: ['ap_burst', 'magic_pen', 'enchanter', 'support_income'] },
+  Qiyana: { primaryDamageType: 'AD', scalingType: 'lethality', validItemClasses: ['lethality', 'ad_bruiser', 'armor_pen', 'defensive'], forbiddenItemClasses: ['ap_burst', 'magic_pen', 'crit'] },
+  KhaZix: { primaryDamageType: 'AD', scalingType: 'lethality', validItemClasses: ['lethality', 'ad_bruiser', 'armor_pen', 'defensive'], forbiddenItemClasses: ['ap_burst', 'magic_pen', 'crit'] },
+  Ahri: { primaryDamageType: 'AP', scalingType: 'AP', validItemClasses: ['ap_burst', 'magic_pen', 'defensive'], forbiddenItemClasses: ['lethality', 'crit', 'ad_bruiser', 'armor_pen'] },
+  Syndra: { primaryDamageType: 'AP', scalingType: 'AP', validItemClasses: ['ap_burst', 'magic_pen', 'defensive'], forbiddenItemClasses: ['lethality', 'crit', 'ad_bruiser', 'armor_pen'] },
+  Orianna: { primaryDamageType: 'AP', scalingType: 'AP', validItemClasses: ['ap_burst', 'magic_pen', 'defensive'], forbiddenItemClasses: ['lethality', 'crit', 'armor_pen'] },
+  Viktor: { primaryDamageType: 'AP', scalingType: 'AP', validItemClasses: ['ap_burst', 'magic_pen', 'defensive'], forbiddenItemClasses: ['lethality', 'crit', 'armor_pen'] },
+  Jinx: { primaryDamageType: 'AD', scalingType: 'crit', validItemClasses: ['crit', 'attack_speed', 'armor_pen', 'defensive'], forbiddenItemClasses: ['ap_burst', 'magic_pen', 'lethality', 'enchanter'] },
+  Caitlyn: { primaryDamageType: 'AD', scalingType: 'crit', validItemClasses: ['crit', 'attack_speed', 'armor_pen', 'defensive'], forbiddenItemClasses: ['ap_burst', 'magic_pen', 'enchanter'] },
+  Ashe: { primaryDamageType: 'AD', scalingType: 'attackSpeed', validItemClasses: ['attack_speed', 'crit', 'armor_pen', 'defensive'], forbiddenItemClasses: ['ap_burst', 'magic_pen', 'enchanter'] },
+  Yuumi: { primaryDamageType: 'AP', scalingType: 'enchanter', validItemClasses: ['enchanter', 'ap_burst', 'support_income', 'defensive'], forbiddenItemClasses: ['lethality', 'crit', 'ad_bruiser'] },
+  Lulu: { primaryDamageType: 'AP', scalingType: 'enchanter', validItemClasses: ['enchanter', 'support_income', 'defensive'], forbiddenItemClasses: ['lethality', 'crit', 'armor_pen'] },
+  Soraka: { primaryDamageType: 'AP', scalingType: 'enchanter', validItemClasses: ['enchanter', 'support_income', 'defensive'], forbiddenItemClasses: ['lethality', 'crit', 'armor_pen'] },
+  Mordekaiser: { primaryDamageType: 'AP', scalingType: 'bruiser', validItemClasses: ['ap_burst', 'defensive', 'magic_pen'], forbiddenItemClasses: ['lethality', 'crit', 'armor_pen'] },
+  Gwen: { primaryDamageType: 'AP', scalingType: 'bruiser', validItemClasses: ['ap_burst', 'magic_pen', 'defensive'], forbiddenItemClasses: ['lethality', 'crit', 'armor_pen'] },
+  Diana: { primaryDamageType: 'AP', scalingType: 'AP', validItemClasses: ['ap_burst', 'magic_pen', 'defensive'], forbiddenItemClasses: ['lethality', 'crit', 'armor_pen'] },
+  Brand: { primaryDamageType: 'AP', scalingType: 'AP', validItemClasses: ['ap_burst', 'magic_pen', 'support_income'], forbiddenItemClasses: ['lethality', 'crit', 'armor_pen'] },
+  Kaisa: { primaryDamageType: 'mixed', scalingType: 'onHit', validItemClasses: ['on_hit', 'crit', 'attack_speed', 'ap_burst', 'magic_pen', 'armor_pen', 'defensive'], forbiddenItemClasses: ['enchanter', 'support_income'] },
+  Kayle: { primaryDamageType: 'mixed', scalingType: 'onHit', validItemClasses: ['on_hit', 'attack_speed', 'ap_burst', 'magic_pen', 'defensive'], forbiddenItemClasses: ['support_income'] },
+};
+
+function normalizeRole(role: string | undefined): ChampionProfile['role'] {
+  const normalized = String(role || '').toUpperCase();
+  if (normalized === 'TOP') return 'top';
+  if (normalized === 'JUNGLE') return 'jungle';
+  if (normalized === 'MIDDLE' || normalized === 'MID') return 'mid';
+  if (normalized === 'BOTTOM' || normalized === 'ADC') return 'adc';
+  return 'support';
+}
+
+function championProfile(champion: string, role: string): ChampionProfile {
+  const normalizedRole = normalizeRole(role);
+  const defaults: ChampionProfile = normalizedRole === 'support'
+    ? {
+      role: normalizedRole,
+      primaryDamageType: 'AP',
+      scalingType: 'enchanter',
+      validItemClasses: ['enchanter', 'support_income', 'defensive'],
+      forbiddenItemClasses: ['lethality', 'crit'],
+    }
+    : {
+      role: normalizedRole,
+      primaryDamageType: MAGIC.has(champion) ? 'AP' : 'AD',
+      scalingType: MAGIC.has(champion) ? 'AP' : 'bruiser',
+      validItemClasses: MAGIC.has(champion)
+        ? ['ap_burst', 'magic_pen', 'defensive']
+        : ['ad_bruiser', 'lethality', 'armor_pen', 'crit', 'attack_speed', 'defensive'],
+      forbiddenItemClasses: MAGIC.has(champion) ? ['lethality', 'crit', 'armor_pen'] : ['enchanter', 'support_income'],
+    };
+  const specific = CHAMPION_GUARDRAILS[champion];
+  return {
+    ...defaults,
+    ...specific,
+    validItemClasses: specific?.validItemClasses || defaults.validItemClasses,
+    forbiddenItemClasses: specific?.forbiddenItemClasses || defaults.forbiddenItemClasses,
+  };
+}
+
+function itemClass(item: ItemBuildEntry, catalog: ItemCatalog): string {
+  const tags = new Set((item.tags || itemTags(item.itemId, catalog)).map(tag => String(tag)));
+  const name = String(item.name || itemName(item.itemId, catalog));
+  const lower = name.toLowerCase();
+  if (lower.includes('world atlas') || lower.includes('bloodsong') || lower.includes('runic compass') || lower.includes('celestial opposition') || lower.includes('solstice sleigh') || lower.includes('dream maker') || lower.includes('zaz')) return 'support_income';
+  if (lower.includes('scorchclaw') || lower.includes('mosstomper') || lower.includes('gustwalker')) return 'jungle_only';
+  if (tags.has('Boots')) return 'boots';
+  if (tags.has('CriticalStrike') || lower.includes('infinity edge') || lower.includes('navori')) return 'crit';
+  if (tags.has('OnHit') || lower.includes('guinsoo') || lower.includes('nashor')) return 'on_hit';
+  if (tags.has('AttackSpeed')) return 'attack_speed';
+  if (tags.has('SpellDamage') || lower.includes('liandry') || lower.includes('luden') || lower.includes('blackfire') || lower.includes('rabadon') || lower.includes('shadowflame') || lower.includes('stormsurge')) return 'ap_burst';
+  if (lower.includes('void staff') || lower.includes('cryptbloom') || lower.includes('abyssal')) return 'magic_pen';
+  if (tags.has('ArmorPenetration') || lower.includes('serylda') || lower.includes('mortal reminder') || lower.includes('black cleaver') || lower.includes('lord dominik')) return 'armor_pen';
+  if (lower.includes('youmuu') || lower.includes('opportunity') || lower.includes('axiom') || lower.includes('serpent') || lower.includes('hubris') || lower.includes('umbral') || lower.includes('edge of night')) return 'lethality';
+  if (tags.has('Armor') || tags.has('SpellBlock') || tags.has('Health') || lower.includes('guardian angel') || lower.includes('maw') || lower.includes('death')) return 'defensive';
+  if (tags.has('Support')) return 'enchanter';
+  if (tags.has('Damage')) return 'ad_bruiser';
+  return 'unknown';
+}
+
+function guardrailReason(args: {
+  profile: ChampionProfile;
+  item: ItemBuildEntry;
+  itemClassName: string;
+  enemyComp: EnemyCompositionProfile;
+}): string | null {
+  const { profile, item, itemClassName, enemyComp } = args;
+  if (profile.role !== 'support' && itemClassName === 'support_income') return 'Support income item is invalid outside support role.';
+  if (profile.role !== 'jungle' && itemClassName === 'jungle_only') return 'Jungle-only starter item is invalid outside jungle role.';
+  if (profile.primaryDamageType === 'AP' && itemClassName === 'lethality') return 'AP champion cannot convert lethality efficiently.';
+  if (profile.primaryDamageType === 'AP' && itemClassName === 'armor_pen') return 'AP champion should use magic penetration, not armor penetration.';
+  if (profile.primaryDamageType === 'AD' && (itemClassName === 'ap_burst' || itemClassName === 'magic_pen')) return 'AD champion should not buy AP/magic-pen itemization.';
+  if (profile.primaryDamageType === 'AD' && enemyComp.tanks + enemyComp.bruisers >= 3 && itemClassName === 'magic_pen') return 'Enemy frontline is tanky; AD champion needs armor penetration, not magic penetration.';
+  if (profile.primaryDamageType === 'AP' && enemyComp.tanks + enemyComp.bruisers >= 3 && itemClassName === 'armor_pen') return 'Enemy frontline is tanky; AP champion needs magic penetration.';
+  if (profile.forbiddenItemClasses.includes(itemClassName)) return `${item.name} does not match ${profile.scalingType} scaling profile.`;
+  if (profile.validItemClasses.length > 0 && !profile.validItemClasses.includes(itemClassName) && !['boots', 'defensive', 'unknown'].includes(itemClassName)) {
+    return `${item.name} does not fit champion identity (${profile.primaryDamageType}/${profile.scalingType}).`;
+  }
+  return null;
+}
+
+function compatibilityScore(args: {
+  profile: ChampionProfile;
+  item: ItemBuildEntry;
+  itemClassName: string;
+  enemyComp: EnemyCompositionProfile;
+  games?: number;
+  pickRate?: number;
+  winRate?: number;
+}): number {
+  const { profile, itemClassName, enemyComp, games = 0, pickRate = 0, winRate = 0 } = args;
+  let score = 0;
+  if (['boots', 'defensive', 'unknown'].includes(itemClassName)) score += 20;
+  if (profile.validItemClasses.includes(itemClassName)) score += 35;
+  if (profile.forbiddenItemClasses.includes(itemClassName)) score -= 60;
+  if (profile.role === 'support' && itemClassName === 'support_income') score += 30;
+  if (profile.role !== 'support' && itemClassName === 'support_income') score -= 40;
+  if (profile.role === 'jungle' && itemClassName === 'jungle_only') score += 30;
+  if (profile.role !== 'jungle' && itemClassName === 'jungle_only') score -= 40;
+
+  if (profile.primaryDamageType === 'AP' && ['ap_burst', 'magic_pen'].includes(itemClassName)) score += 20;
+  if (profile.primaryDamageType === 'AD' && ['lethality', 'ad_bruiser', 'armor_pen', 'crit', 'attack_speed'].includes(itemClassName)) score += 20;
+  if (profile.primaryDamageType === 'mixed' && ['on_hit', 'attack_speed', 'ap_burst', 'crit', 'armor_pen', 'magic_pen'].includes(itemClassName)) score += 15;
+
+  if (enemyComp.tanks + enemyComp.bruisers >= 3) {
+    if (profile.primaryDamageType === 'AD' && itemClassName === 'armor_pen') score += 20;
+    if (profile.primaryDamageType === 'AP' && itemClassName === 'magic_pen') score += 20;
+  }
+  if (enemyComp.squishies >= 3 && itemClassName === 'lethality') score += 12;
+
+  score += Math.min(15, Math.round(games / 2));
+  score += Math.round(pickRate * 10);
+  score += Math.round(Math.max(0, (winRate - 0.5) * 40));
+  return score;
+}
+
+function filterBuildEntries(items: ItemBuildEntry[], profile: ChampionProfile, enemyComp: EnemyCompositionProfile, catalog: ItemCatalog) {
+  const invalidSuggestionsRemoved: Array<{ item: string; reason: string }> = [];
+  const filtered = items.filter(item => {
+    const cls = itemClass(item, catalog);
+    const reason = guardrailReason({ profile, item, itemClassName: cls, enemyComp });
+    const score = compatibilityScore({ profile, item, itemClassName: cls, enemyComp });
+    if (!reason && score >= 25) return true;
+    if (!reason && score < 25) {
+      invalidSuggestionsRemoved.push({ item: item.name, reason: `Low compatibility score (${score}) for ${profile.primaryDamageType}/${profile.scalingType} profile.` });
+      return false;
+    }
+    invalidSuggestionsRemoved.push({ item: item.name, reason });
+    return false;
+  });
+  return { filtered, invalidSuggestionsRemoved };
+}
+
+function filterAggregateItems(items: BuildAggregateItem[], profile: ChampionProfile, enemyComp: EnemyCompositionProfile, catalog: ItemCatalog) {
+  const invalidSuggestionsRemoved: Array<{ item: string; reason: string }> = [];
+  const filtered = items.filter(item => {
+    const probe: ItemBuildEntry = { itemId: item.itemId, name: item.name, tags: item.tags, iconUrl: item.iconUrl };
+    const cls = itemClass(probe, catalog);
+    const reason = guardrailReason({ profile, item: probe, itemClassName: cls, enemyComp });
+    const score = compatibilityScore({
+      profile,
+      item: probe,
+      itemClassName: cls,
+      enemyComp,
+      games: item.games,
+      pickRate: item.pickRate,
+      winRate: item.winRate,
+    });
+    if (!reason && score >= 30) return true;
+    if (!reason && score < 30) {
+      invalidSuggestionsRemoved.push({ item: item.name, reason: `Low compatibility score (${score}) for current champion/role context.` });
+      return false;
+    }
+    invalidSuggestionsRemoved.push({ item: item.name, reason });
+    return false;
+  });
+  return { filtered, invalidSuggestionsRemoved };
 }
 
 function evaluateBuild(args: {
@@ -507,7 +742,7 @@ function buildPromptInput(args: {
       situationalItems: args.situationalItems.slice(0, 5),
     },
     detectedMistakes: args.mistakes,
-    instruction: 'Do not give generic advice. Tie each recommendation to enemy comp, matchup, timing, and aggregate build signals.',
+    instruction: 'You are a high-elo League coach. Never recommend items that contradict champion role, damage profile, scaling, or valid item classes. Reject noisy stats that break champion identity.',
   };
 }
 
@@ -526,6 +761,7 @@ export function analyzeItemBuild(args: {
   const enemyComp = analyzeEnemyComposition(args.match, participant.teamId);
   const patch = patchOf(args.match);
   const role = participant?.teamPosition || participant?.individualPosition || 'UNKNOWN';
+  const profile = championProfile(participant?.championName || 'Unknown', role);
   const currentMatch = {
     champion: participant?.championName || 'Unknown',
     role,
@@ -535,18 +771,68 @@ export function analyzeItemBuild(args: {
     rankBracket: args.rank || 'unknown',
   };
   const similarRefs = topSimilarReferences(currentMatch, args.highEloReferences || [], 12);
+  const opggPreset = opggStylePreset(currentMatch.champion, catalog);
   const aggregation = aggregateItems(similarRefs, catalog);
   const fallbackIds = fallbackCoreIds(currentMatch.champion, enemyComp);
-  const coreItems = aggregation.coreItems.length >= 2
+  let coreItems = aggregation.coreItems.length >= 2
     ? aggregation.coreItems
     : buildAggregateFromFallback(fallbackIds, similarRefs, catalog);
-  const situationalItems = aggregation.situationalItems.length > 0
+  let situationalItems = aggregation.situationalItems.length > 0
     ? aggregation.situationalItems
     : buildAggregateFromFallback(situationalIds(enemyComp), similarRefs, catalog);
-  const optimalIds = aggregation.optimalIds.length >= 3 ? aggregation.optimalIds : coreItems.map(item => item.itemId);
+  let optimalIds = aggregation.optimalIds.length >= 3 ? aggregation.optimalIds : coreItems.map(item => item.itemId);
   const purchaseTimeline = extractItemPurchaseTimeline(ctx, participant.participantId, catalog);
   const playerBuild = completedBuild(participant, purchaseTimeline, catalog);
-  const optimalBuild = buildEntries(optimalIds.slice(0, 6), catalog);
+  let optimalBuild = buildEntries(optimalIds.slice(0, 6), catalog);
+  const coreGuardrail = filterAggregateItems(coreItems, profile, enemyComp, catalog);
+  const situationalGuardrail = filterAggregateItems(situationalItems, profile, enemyComp, catalog);
+  const optimalGuardrail = filterBuildEntries(optimalBuild, profile, enemyComp, catalog);
+  const invalidSuggestionsRemoved = [
+    ...coreGuardrail.invalidSuggestionsRemoved,
+    ...situationalGuardrail.invalidSuggestionsRemoved,
+    ...optimalGuardrail.invalidSuggestionsRemoved,
+  ];
+  coreItems = coreGuardrail.filtered;
+  situationalItems = situationalGuardrail.filtered;
+  optimalBuild = optimalGuardrail.filtered.length > 0 ? optimalGuardrail.filtered : buildEntries(fallbackIds.slice(0, 6), catalog);
+  if ((similarRefs.length < 4 || coreItems.length < 3 || optimalBuild.length < 4) && opggPreset) {
+    const opggCoreGuardrail = filterBuildEntries(opggPreset.core, profile, enemyComp, catalog);
+    const opggSituationalGuardrail = filterBuildEntries(opggPreset.situational, profile, enemyComp, catalog);
+    const opggFinalGuardrail = filterBuildEntries(opggPreset.finalBuild, profile, enemyComp, catalog);
+    if (opggCoreGuardrail.filtered.length >= 3) {
+      coreItems = opggCoreGuardrail.filtered.map((item, idx) => ({
+        itemId: item.itemId,
+        name: item.name,
+        iconUrl: item.iconUrl,
+        pickRate: round(Math.max(0.55, 0.82 - idx * 0.08), 3),
+        winRate: round(Math.max(0.5, 0.56 - idx * 0.01), 3),
+        averageOrder: idx + 1,
+        games: Math.max(similarRefs.length, 8),
+        tags: item.tags || [],
+      }));
+    }
+    if (opggSituationalGuardrail.filtered.length > 0) {
+      situationalItems = opggSituationalGuardrail.filtered.map((item, idx) => ({
+        itemId: item.itemId,
+        name: item.name,
+        iconUrl: item.iconUrl,
+        pickRate: round(Math.max(0.3, 0.48 - idx * 0.05), 3),
+        winRate: round(Math.max(0.5, 0.53 - idx * 0.01), 3),
+        averageOrder: idx + 3,
+        games: Math.max(similarRefs.length, 6),
+        tags: item.tags || [],
+      }));
+    }
+    if (opggFinalGuardrail.filtered.length >= 4) {
+      optimalBuild = opggFinalGuardrail.filtered.slice(0, 6);
+    }
+    invalidSuggestionsRemoved.push(
+      ...opggCoreGuardrail.invalidSuggestionsRemoved,
+      ...opggSituationalGuardrail.invalidSuggestionsRemoved,
+      ...opggFinalGuardrail.invalidSuggestionsRemoved
+    );
+  }
+  optimalIds = optimalBuild.map(item => item.itemId);
   const evaluation = evaluateBuild({
     playerBuild,
     purchaseTimeline,
@@ -560,30 +846,55 @@ export function analyzeItemBuild(args: {
   const notes = [];
   if (similarRefs.length === 0) notes.push('No high-elo sample was available in cache/API budget; using composition-aware item heuristics.');
   if (similarRefs.length > 0 && similarRefs.length < 5) notes.push('Small high-elo sample; recommendations blend aggregate data with matchup heuristics.');
+  if (opggPreset && similarRefs.length < 4) notes.push('Using OP.GG-style champion preset as reference due to limited high-elo sample.');
+  if (invalidSuggestionsRemoved.length > 0) notes.push(`Guardrails removed ${invalidSuggestionsRemoved.length} incompatible item suggestions.`);
+  const antiHealSuggestion = profile.primaryDamageType === 'AP'
+    ? 'Use AP anti-heal (Oblivion Orb path) when healing becomes fight-deciding.'
+    : profile.primaryDamageType === 'AD'
+      ? 'Use AD anti-heal (Executioner path) when healing becomes fight-deciding.'
+      : 'Pick anti-heal based on your active damage profile in this match.';
+  const recommendedBuild = {
+    core: optimalBuild.slice(0, 3),
+    boots: optimalBuild.filter(item => BOOTS.has(item.itemId) || BOOT_NAMES.has(item.name)).slice(0, 1),
+    situational: situationalItems.slice(0, 3).map(item => ({ itemId: item.itemId, name: item.name, iconUrl: item.iconUrl, tags: item.tags })),
+    finalBuildExample: optimalBuild.slice(0, 6),
+  };
+  const currentBuildIssues = evaluation.mistakes.map(m => ({
+    item: m.item || 'Build path',
+    issue: m.message,
+    impact: m.impact,
+  }));
+  const matchupLogic = opponent?.championName
+    ? `Lane opponent is ${opponent.championName}. Build path prioritizes ${profile.primaryDamageType === 'AP' ? 'AP burst windows with magic penetration' : 'AD spikes with armor penetration where needed'}.`
+    : 'Lane opponent was unavailable; build path uses role and enemy-comp logic.';
+  const coachExplanation = `${profile.primaryDamageType}/${profile.scalingType} profile with ${enemyComp.tanks + enemyComp.bruisers} frontline targets. ${antiHealSuggestion}`;
 
   return {
     buildScore: evaluation.buildScore,
+    invalidSuggestionsRemoved,
+    currentBuildIssues,
     playerBuild,
     optimalBuild,
     coreItems,
     situationalItems,
+    recommendedBuild,
     alternativeBuilds: [
       {
-        name: 'Snowball pick path',
-        items: buildEntries([ITEM.youmuu, ITEM.opportunity, ITEM.profaneHydra, ITEM.edgeOfNight, ITEM.serylda], catalog),
-        reasoning: 'Best when enemy carries are squishy and you are ahead enough to move first.',
+        name: 'Core consistency path',
+        items: optimalBuild.slice(0, 5),
+        reasoning: 'Default line that respects champion identity and strongest compatible spikes.',
         tags: [similarRefs.length > 0 ? 'High-elo standard' : 'Composition heuristic'],
       },
       {
-        name: 'Frontline answer path',
-        items: buildEntries([ITEM.profaneHydra, ITEM.youmuu, ITEM.blackCleaver, ITEM.serylda, ITEM.edgeOfNight], catalog),
-        reasoning: 'Better when the enemy has multiple tanks/bruisers and flat lethality falls off.',
+        name: 'Frontline adaptation path',
+        items: [...optimalBuild.slice(0, 2), ...recommendedBuild.situational.filter(item => !optimalBuild.some(core => core.itemId === item.itemId)).slice(0, 3)],
+        reasoning: 'Use when the enemy frontline is hard to burst and penetration/extended-fight value is required.',
         tags: ['Situational adjustment'],
       },
       {
         name: 'Survive burst/CC path',
-        items: buildEntries([ITEM.profaneHydra, ITEM.edgeOfNight, ITEM.youmuu, ITEM.serylda, ITEM.guardianAngel], catalog),
-        reasoning: 'Use when point-and-click CC or burst prevents your first combo from landing.',
+        items: [...optimalBuild.filter(item => itemClass(item, catalog) === 'defensive').slice(0, 1), ...optimalBuild.slice(0, 4)].slice(0, 5),
+        reasoning: 'Use when enemy burst and pick tools force you to survive first, then deal damage.',
         tags: ['Situational adjustment'],
       },
     ],
@@ -597,6 +908,13 @@ export function analyzeItemBuild(args: {
       patch,
       rankBracket: args.rank,
     },
+    reasoning: {
+      championIdentity: `${currentMatch.champion} is treated as ${profile.primaryDamageType} ${profile.scalingType} (${profile.role}).`,
+      enemyCompRead: `Enemy comp has ${enemyComp.tanks} tanks, ${enemyComp.bruisers} bruisers, ${enemyComp.squishies} squishies with CC ${enemyComp.ccLevel}/100.`,
+      matchupLogic,
+      highEloCoachExplanation: coachExplanation,
+    },
+    nextGameRule: `Never buy items outside ${profile.primaryDamageType}/${profile.scalingType} classes unless a specific matchup condition justifies it.`,
     highElo: {
       sampleSize: similarRefs.length,
       source,

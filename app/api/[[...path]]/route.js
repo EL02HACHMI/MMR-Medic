@@ -30,6 +30,8 @@ export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
 let itemMapPromise;
+let itemMapLoadedAt = 0;
+const ITEM_MAP_TTL_MS = 1000 * 60 * 60 * 6;
 
 function json(data, status = 200) {
   return NextResponse.json(data, { status });
@@ -173,15 +175,29 @@ function buildLocalCoaching(payload, fallbackReason = 'LOCAL_ANALYSIS') {
 }
 
 async function getItemMap() {
-  if (!itemMapPromise) {
+  const cacheExpired = !itemMapLoadedAt || (Date.now() - itemMapLoadedAt) > ITEM_MAP_TTL_MS;
+  if (!itemMapPromise || cacheExpired) {
     itemMapPromise = (async () => {
       try {
         const versions = await fetch('https://ddragon.leagueoflegends.com/api/versions.json', { cache: 'force-cache' }).then(r => r.json());
         const version = versions?.[0];
         if (!version) return {};
         const itemData = await fetch(`https://ddragon.leagueoflegends.com/cdn/${version}/data/en_US/item.json`, { cache: 'force-cache' }).then(r => r.json());
-        return Object.fromEntries(Object.entries(itemData?.data || {}).map(([id, item]) => [Number(id), item.name]));
+        const mapped = Object.fromEntries(
+          Object.entries(itemData?.data || {}).map(([id, item]) => {
+            const itemId = Number(id);
+            return [itemId, {
+              name: item?.name || `Item ${itemId}`,
+              tags: item?.tags || [],
+              gold: item?.gold || {},
+              iconUrl: `https://ddragon.leagueoflegends.com/cdn/${version}/img/item/${itemId}.png`,
+            }];
+          })
+        );
+        itemMapLoadedAt = Date.now();
+        return mapped;
       } catch {
+        itemMapLoadedAt = Date.now();
         return {};
       }
     })();
@@ -201,9 +217,14 @@ function getLaneOpponent(match, participant) {
 
 function formatBuild(participant, itemMap = {}) {
   if (!participant) return [];
+  const itemLabel = (id) => {
+    const entry = itemMap[id];
+    if (!entry) return `Item ${id}`;
+    return typeof entry === 'string' ? entry : entry.name || `Item ${id}`;
+  };
   return [participant.item0, participant.item1, participant.item2, participant.item3, participant.item4, participant.item5, participant.item6]
     .filter(id => Number.isFinite(id) && id > 0)
-    .map(id => itemMap[id] || `Item ${id}`);
+    .map(id => itemLabel(id));
 }
 
 function buildGameCoaching({ match, impact, keyEvents, targetPuuid, itemMap }) {
@@ -372,6 +393,9 @@ async function handleAnalyze(body) {
   const soloEntry = Array.isArray(entries)
     ? entries.find(e => e.queueType === 'RANKED_SOLO_5x5')
     : null;
+
+  // Warm static item catalog cache in background for faster deep-dive follow-ups.
+  getItemMap().catch(() => {});
 
   // 4. Match IDs (20)
   const matchIds = await getRankedSoloMatchIds(puuid, platform, 20);

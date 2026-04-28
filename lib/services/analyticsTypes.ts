@@ -201,6 +201,7 @@ export interface GoldEfficiencyAnalysis {
 export interface ItemBuildEntry {
   itemId: number;
   name: string;
+  iconUrl?: string;
   minute?: number;
   timestamp?: number;
   slot?: number;
@@ -241,6 +242,7 @@ export interface SimilarMatchReference {
 export interface BuildAggregateItem {
   itemId: number;
   name: string;
+  iconUrl?: string;
   pickRate: number;
   winRate: number;
   averageOrder: number;
@@ -266,10 +268,25 @@ export interface BuildMistake {
 
 export interface ItemBuildReview {
   buildScore: number;
+  invalidSuggestionsRemoved: Array<{
+    item: string;
+    reason: string;
+  }>;
+  currentBuildIssues: Array<{
+    item: string;
+    issue: string;
+    impact: 'low' | 'medium' | 'high';
+  }>;
   playerBuild: ItemBuildEntry[];
   optimalBuild: ItemBuildEntry[];
   coreItems: BuildAggregateItem[];
   situationalItems: BuildAggregateItem[];
+  recommendedBuild: {
+    core: ItemBuildEntry[];
+    boots: ItemBuildEntry[];
+    situational: ItemBuildEntry[];
+    finalBuildExample: ItemBuildEntry[];
+  };
   alternativeBuilds: Array<{
     name: string;
     items: ItemBuildEntry[];
@@ -286,6 +303,13 @@ export interface ItemBuildReview {
     patch?: string;
     rankBracket?: string;
   };
+  reasoning: {
+    championIdentity: string;
+    enemyCompRead: string;
+    matchupLogic: string;
+    highEloCoachExplanation: string;
+  };
+  nextGameRule: string;
   highElo: {
     sampleSize: number;
     source: 'riot_high_elo' | 'cached_match' | 'local_fallback' | 'mixed';
