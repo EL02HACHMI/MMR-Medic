@@ -376,9 +376,11 @@ function evaluateBuild(args: {
       recommendations.push({
         type: 'core',
         message: `Add ${core.name} to the core build.`,
-        reasoning: `In similar high-elo samples this item appears in ${Math.round(core.pickRate * 100)}% of builds with ${Math.round(core.winRate * 100)}% win rate. It matches the champion's main spike pattern.`,
+        reasoning: core.games > 0
+          ? `In similar high-elo samples this item appears in ${Math.round(core.pickRate * 100)}% of builds with ${Math.round(core.winRate * 100)}% win rate. It matches the champion's main spike pattern.`
+          : `The high-elo sample was too small, but this item matches the champion's main spike pattern and this enemy composition profile.`,
         impact: core.pickRate >= 0.65 ? 'high' : 'medium',
-        tags: ['High-elo standard'],
+        tags: [core.games > 0 ? 'High-elo standard' : 'Composition heuristic'],
       });
     }
   }
@@ -450,7 +452,7 @@ function evaluateBuild(args: {
       message: `Use a lethality spike such as ${itemName(ITEM.opportunity, catalog)} or ${itemName(ITEM.youmuu, catalog)} earlier.`,
       reasoning: `Enemy team is squishy-heavy, so early lethality and movement speed increase pick pressure before defensive items come online.`,
       impact: 'medium',
-      tags: ['High-elo standard'],
+      tags: ['Composition heuristic'],
     });
   }
 
@@ -570,7 +572,7 @@ export function analyzeItemBuild(args: {
         name: 'Snowball pick path',
         items: buildEntries([ITEM.youmuu, ITEM.opportunity, ITEM.profaneHydra, ITEM.edgeOfNight, ITEM.serylda], catalog),
         reasoning: 'Best when enemy carries are squishy and you are ahead enough to move first.',
-        tags: ['High-elo standard'],
+        tags: [similarRefs.length > 0 ? 'High-elo standard' : 'Composition heuristic'],
       },
       {
         name: 'Frontline answer path',

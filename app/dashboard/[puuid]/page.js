@@ -1023,8 +1023,9 @@ function BuildPath({ title, items = [], tone = 'cyan' }) {
   );
 }
 
-function BuildTimeline({ items = [], optimal = [] }) {
+function BuildTimeline({ items = [], optimal = [], highEloSample = 0 }) {
   const optimalIds = new Set(optimal.map(item => item.itemId));
+  const recommendedLabel = highEloSample > 0 ? 'High-elo standard' : 'Recommended';
   return (
     <div>
       <div className="mb-2 text-xs font-semibold uppercase text-slate-500">Item purchase timeline</div>
@@ -1036,7 +1037,7 @@ function BuildTimeline({ items = [], optimal = [] }) {
               <div className="text-xs text-slate-500">{item.minute != null ? `${item.minute}m` : `#${i + 1}`}</div>
               <div className="mt-1 truncate text-sm font-medium text-slate-100">{String(item.name || '').replace(/\s\(\d+:\d+\)$/, '')}</div>
               <Badge variant="outline" className={`mt-2 ${recommended ? 'text-emerald-400' : 'text-amber-400'}`}>
-                {recommended ? 'High-elo standard' : 'Check order'}
+                {recommended ? recommendedLabel : 'Check order'}
               </Badge>
             </div>
           );
@@ -1056,7 +1057,7 @@ function RecommendationCard({ rec }) {
           {rec.impact} impact
         </Badge>
         {(rec.tags || []).map(tag => (
-          <Badge key={tag} variant="outline" className={tag === 'Mistake' ? 'text-rose-400' : tag === 'Situational adjustment' ? 'text-amber-400' : 'text-emerald-400'}>
+            <Badge key={tag} variant="outline" className={tag === 'Mistake' ? 'text-rose-400' : tag === 'Situational adjustment' || tag === 'Composition heuristic' ? 'text-amber-400' : 'text-emerald-400'}>
             {tag}
           </Badge>
         ))}
@@ -1111,7 +1112,7 @@ function ItemBuildReviewSection({ review }) {
       <div className="mt-5 space-y-5">
         <BuildPath title="Your build" items={review.playerBuild} />
         <BuildPath title="What you should build instead" items={review.optimalBuild} tone="emerald" />
-        <BuildTimeline items={review.itemPurchaseTimeline} optimal={review.optimalBuild} />
+        <BuildTimeline items={review.itemPurchaseTimeline} optimal={review.optimalBuild} highEloSample={review.highElo?.sampleSize || 0} />
       </div>
 
       <div className="mt-5 grid gap-4 lg:grid-cols-2">
@@ -1144,7 +1145,9 @@ function ItemBuildReviewSection({ review }) {
             {(review.coreItems || []).slice(0, 5).map(item => (
               <div key={item.itemId} className="flex items-center justify-between gap-3 text-sm">
                 <span className="truncate text-slate-200">{item.name}</span>
-                <span className="text-xs text-slate-500">{Math.round(item.pickRate * 100)}% pick - {Math.round(item.winRate * 100)}% WR</span>
+                <span className="text-xs text-slate-500">
+                  {item.games > 0 ? `${Math.round(item.pickRate * 100)}% pick - ${Math.round(item.winRate * 100)}% WR` : 'composition fallback'}
+                </span>
               </div>
             ))}
           </div>
