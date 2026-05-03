@@ -54,6 +54,14 @@ function errorResponse(err) {
   if (msg === 'MONGO_URL_MISSING') {
     return json({ error: 'MONGO_URL_MISSING', message: 'MongoDB is not configured. Add MONGO_URL to .env.local.' }, 500);
   }
+  if (msg === 'RIOT_API_UNAVAILABLE') {
+    return json({
+      error: 'RIOT_API_UNAVAILABLE',
+      message: 'Could not reach Riot API from this machine. Check your connection/firewall/VPN and try again.',
+      retryable: true,
+      networkCode: err?.networkCode,
+    }, 503);
+  }
   return json({ error: 'INTERNAL', message: msg }, 500);
 }
 
@@ -349,6 +357,90 @@ function buildGameCoaching({ match, impact, keyEvents, targetPuuid, itemMap }) {
   };
 }
 
+function applyHistoricalPersonalization(advancedAnalysis, priorDocs = []) {
+  if (!advancedAnalysis || !Array.isArray(priorDocs) || priorDocs.length === 0) return;
+  const weaknessCounts = new Map();
+  const patternCounts = new Map();
+
+  for (const weakness of advancedAnalysis.recurringWeaknesses || []) {
+    weaknessCounts.set(weakness, (weaknessCounts.get(weakness) || 0) + 1);
+  }
+  for (const doc of priorDocs) {
+    const processed = doc?.processedAnalysis || {};
+    for (const weakness of processed.recurringWeaknesses || doc?.recurringWeaknesses || []) {
+      weaknessCounts.set(weakness, (weaknessCounts.get(weakness) || 0) + 1);
+    }
+    for (const pattern of processed.recurringPatterns || []) {
+      const key = pattern.pattern || pattern.id;
+      if (!key) continue;
+      const current = patternCounts.get(key) || {
+        ...pattern,
+        frequency: 0,
+        averageImpactSum: 0,
+        games: 0,
+        examples: [],
+      };
+      current.frequency += pattern.frequency || 1;
+      current.averageImpactSum += pattern.averageImpact || 0;
+      current.games += 1;
+      current.examples.push(...(pattern.examples || []).slice(0, 1));
+      patternCounts.set(key, current);
+    }
+  }
+
+  const historicalMistakes = [...weaknessCounts.entries()]
+    .filter(([, count]) => count >= 2)
+    .sort((a, b) => b[1] - a[1])
+    .map(([weakness, count]) => `${weakness} (${count} recent games)`);
+
+  if (historicalMistakes.length > 0) {
+    advancedAnalysis.playerProfile.recurringMistakes = [
+      ...historicalMistakes.slice(0, 3),
+      ...(advancedAnalysis.playerProfile.recurringMistakes || []),
+    ].slice(0, 5);
+    advancedAnalysis.insights.improvementFocus = [
+      `Recurring across games: ${historicalMistakes[0]}.`,
+      ...(advancedAnalysis.insights.improvementFocus || []),
+    ].slice(0, 5);
+  }
+
+  const historicalPatterns = [...patternCounts.values()]
+    .filter(pattern => pattern.games >= 2)
+    .map(pattern => ({
+      id: pattern.id || `historical-${String(pattern.pattern || '').replace(/\W+/g, '-').toLowerCase()}`,
+      pattern: pattern.pattern,
+      frequency: pattern.frequency,
+      averageImpact: Math.round(pattern.averageImpactSum / Math.max(1, pattern.games)),
+      examples: pattern.examples.slice(0, 3),
+      recommendation: pattern.recommendation,
+      confidence: Math.min(0.92, Math.max(pattern.confidence || 0.5, 0.58 + pattern.games * 0.08)),
+    }))
+    .sort((a, b) => b.averageImpact - a.averageImpact)
+    .slice(0, 2);
+
+  if (historicalPatterns.length > 0) {
+    advancedAnalysis.recurringPatterns = [
+      ...historicalPatterns,
+      ...(advancedAnalysis.recurringPatterns || []),
+    ].slice(0, 4);
+    advancedAnalysis.insights.recurringPatterns = advancedAnalysis.recurringPatterns;
+  }
+
+  if (advancedAnalysis.aiCoachSummary) {
+    advancedAnalysis.aiCoachSummary.playerProfile = advancedAnalysis.playerProfile;
+    advancedAnalysis.aiCoachSummary.recurringPatterns = advancedAnalysis.recurringPatterns;
+    advancedAnalysis.aiCoachSummary.insights = {
+      decisionAccuracy: advancedAnalysis.insights.decisionAccuracy,
+      playstyle: advancedAnalysis.insights.playstyle,
+      skillRating: advancedAnalysis.insights.skillRating,
+      improvementFocus: advancedAnalysis.insights.improvementFocus,
+    };
+    if (advancedAnalysis.insights.improvementFocus?.length) {
+      advancedAnalysis.aiCoachSummary.nextGameFocus = advancedAnalysis.insights.improvementFocus.slice(0, 4);
+    }
+  }
+}
+
 async function handleAnalyze(body) {
   const { gameName, tagLine, region, cluster } = body;
   if (!gameName || !tagLine) {
@@ -604,14 +696,49 @@ async function handleGameReview(body) {
     rank,
   });
   advancedAnalysis.itemBuildReview = itemBuildReview;
+  if (advancedAnalysis.insights?.modelMetadata?.itemRecommendation) {
+    advancedAnalysis.insights.modelMetadata.itemRecommendation = {
+      ...advancedAnalysis.insights.modelMetadata.itemRecommendation,
+      confidence: itemBuildReview.confidence ?? advancedAnalysis.insights.modelMetadata.itemRecommendation.confidence,
+      notes: [
+        ...(advancedAnalysis.insights.modelMetadata.itemRecommendation.notes || []),
+        ...(itemBuildReview.highElo?.notes || []),
+      ].slice(0, 6),
+    };
+  }
   const coaching = {
     ...buildGameCoaching({ match, impact, keyEvents, targetPuuid: puuid, itemMap }),
+    topMistakes: advancedAnalysis.aiCoachSummary?.top3Mistakes || [],
+    playerProfile: advancedAnalysis.playerProfile,
+    recurringPatterns: advancedAnalysis.recurringPatterns,
+    insights: advancedAnalysis.insights,
     itemBuildReview,
     aiCoachSummary: advancedAnalysis.aiCoachSummary,
   };
 
   try {
     const db = await getDb();
+    const priorAnalyses = await db.collection('match_analyses')
+      .find({ puuid, matchId: { $ne: matchId } })
+      .sort({ updatedAt: -1 })
+      .limit(5)
+      .project({ itemBuildReview: 1, processedAnalysis: 1, recurringWeaknesses: 1 })
+      .toArray();
+    applyHistoricalPersonalization(advancedAnalysis, priorAnalyses);
+    coaching.playerProfile = advancedAnalysis.playerProfile;
+    coaching.recurringPatterns = advancedAnalysis.recurringPatterns;
+    coaching.insights = advancedAnalysis.insights;
+    coaching.aiCoachSummary = advancedAnalysis.aiCoachSummary;
+    const currentPrimaryIssue = itemBuildReview.currentBuildIssues?.[0];
+    if (currentPrimaryIssue) {
+      const repeatCount = 1 + priorAnalyses.filter(doc => {
+        const issues = doc?.itemBuildReview?.currentBuildIssues || [];
+        return issues.some(issue => issue.item === currentPrimaryIssue.item || issue.issue === currentPrimaryIssue.issue);
+      }).length;
+      if (repeatCount >= 2) {
+        itemBuildReview.recurringIssue = `Recurring itemization issue: ${currentPrimaryIssue.issue} (${repeatCount} recent games).`;
+      }
+    }
     await db.collection('match_analyses').updateOne(
       { matchId, puuid },
       {
@@ -644,6 +771,8 @@ async function handleGameReview(body) {
     impact,
     keyEvents,
     coaching,
+    itemReview: itemBuildReview,
+    insights: advancedAnalysis.insights,
     advancedAnalysis,
   });
 }

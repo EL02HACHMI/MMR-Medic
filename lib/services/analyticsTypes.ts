@@ -266,6 +266,30 @@ export interface BuildMistake {
   impact: 'low' | 'medium' | 'high';
 }
 
+export interface XaiFeatureContribution {
+  feature: string;
+  value: number | string;
+  contribution: number;
+  direction: 'positive' | 'negative' | 'neutral';
+  explanation: string;
+}
+
+export interface DecisionSimulation {
+  action: string;
+  estimatedWinProbability: number;
+  deltaVsPlayerAction: number;
+  confidence: number;
+  reasoning: string;
+}
+
+export interface ModelMetadata {
+  family: string;
+  trainingStatus: 'rule_based_baseline' | 'trained_model' | 'fallback';
+  confidence: number;
+  upgradePath: string[];
+  notes: string[];
+}
+
 export interface ItemBuildReview {
   buildScore: number;
   invalidSuggestionsRemoved: Array<{
@@ -288,7 +312,7 @@ export interface ItemBuildReview {
     finalBuildExample: ItemBuildEntry[];
   };
   alternativeBuilds: Array<{
-    name: string;
+    name: 'snowball' | 'behind' | 'anti-tank' | 'anti-heal' | string;
     items: ItemBuildEntry[];
     reasoning: string;
     tags: string[];
@@ -317,8 +341,45 @@ export interface ItemBuildReview {
     aggregationConfidence: number;
     notes: string[];
   };
+  issues: ItemBuildReview['currentBuildIssues'];
+  confidence: number;
+  dataSource: 'high-elo data' | 'fallback heuristic';
+  explanation: {
+    championIdentity: string;
+    enemyCompLogic: string;
+    highEloCoachExplanation: string;
+  };
+  recurringIssue?: string;
   itemPurchaseTimeline: ItemBuildEntry[];
   aiPromptInput: Record<string, any>;
+}
+
+export interface DecisionMoment {
+  id: string;
+  time: string;
+  source: PrioritizedMistake['source'];
+  playerAction: string;
+  bestAction: string;
+  possibleActions: string[];
+  winProbabilityBefore: number;
+  winProbabilityAfter: number;
+  winDelta: number;
+  chosenActionEstimate: number;
+  bestActionEstimate: number;
+  gameState: {
+    goldDiff: number;
+    xpDiff: number;
+    csDiff: number;
+    objectiveState: string;
+    visionState: string;
+    positionState: string;
+    waveState: string;
+    cooldownState: string;
+  };
+  simulations: DecisionSimulation[];
+  xai: XaiFeatureContribution[];
+  model: ModelMetadata;
+  impactExplanation: string;
 }
 
 export interface PrioritizedMistake {
@@ -329,11 +390,83 @@ export interface PrioritizedMistake {
   source: 'death' | 'objective' | 'momentum' | 'teamfight' | 'vision' | 'lane';
   evidence: string;
   practicalFix: string;
+  decisionContext?: DecisionMoment;
+  playerAction?: string;
+  bestAction?: string;
+  winProbabilityBefore?: number;
+  winProbabilityAfter?: number;
+  winImpactExplanation?: string;
+}
+
+export interface EncounterSegment {
+  id: string;
+  type: 'laning' | 'skirmish' | 'teamfight' | 'objective_fight';
+  startTime: string;
+  endTime: string;
+  startTimestamp: number;
+  endTimestamp: number;
+  location: string;
+  outcome: 'won' | 'lost' | 'even' | 'neutral';
+  playerContributionScore: number;
+  relatedEvents: string[];
+  coachingRead: string;
+}
+
+export interface RecurringPattern {
+  id: string;
+  pattern: string;
+  frequency: number;
+  averageImpact: number;
+  examples: Array<{
+    time: string;
+    context: string;
+  }>;
+  recommendation: string;
+  confidence: number;
+}
+
+export interface PlayerProfileModel {
+  playstyle: 'aggressive' | 'passive' | 'controlled' | 'greedy' | 'objective-focused' | 'volatile';
+  aggressionScore: number;
+  greedScore: number;
+  objectiveDisciplineScore: number;
+  visionDisciplineScore: number;
+  fightSelectionScore: number;
+  roleWeaknesses: string[];
+  recurringMistakes: string[];
+  championPoolHints: string[];
+}
+
+export interface SkillRating {
+  rating: number;
+  label: string;
+  confidence: number;
+  expectedPerformance: number;
+  actualPerformance: number;
+  deviation: number;
+  explanation: string;
+}
+
+export interface CoachingInsights {
+  decisionAccuracy: number;
+  playstyle: string;
+  skillRating: SkillRating;
+  improvementFocus: string[];
+  playerProfile: PlayerProfileModel;
+  recurringPatterns: RecurringPattern[];
+  encounterSegments: EncounterSegment[];
+  modelMetadata: {
+    winProbability: ModelMetadata;
+    decisionEngine: ModelMetadata;
+    itemRecommendation: ModelMetadata;
+    playerModeling: ModelMetadata;
+  };
 }
 
 export interface AiCoachStructuredInput {
   matchOverview: Record<string, any>;
   playerIdentity: Record<string, any>;
+  enemyTeam: string[];
   laneMatchup: Record<string, any>;
   finalStats: Record<string, any>;
   timelineSummary: Record<string, any>;
@@ -341,20 +474,40 @@ export interface AiCoachStructuredInput {
   keyDeaths: any[];
   objectiveTrades: any[];
   winProbabilitySwings: any[];
+  prioritizedMistakes: PrioritizedMistake[];
   roleBasedScore: any;
   recurringWeaknesses: string[];
+  playerProfile?: PlayerProfileModel;
+  recurringPatterns?: RecurringPattern[];
+  encounterSegments?: EncounterSegment[];
+  insights?: Pick<CoachingInsights, 'decisionAccuracy' | 'playstyle' | 'skillRating' | 'improvementFocus' | 'modelMetadata'>;
 }
 
 export interface AiCoachSummary {
   mainDiagnosis: string;
   top3Mistakes: Array<{
     time: string;
+    context: string;
+    biggestMistake: string;
+    whyItWasBad: string;
+    whatToDoInstead: string;
+    whenToApplyNextGame: string;
+    winProbabilityBefore?: number;
+    winProbabilityAfter?: number;
+    impactExplanation?: string;
+    chosenActionEstimate?: number;
+    bestActionEstimate?: number;
+    actionSimulations?: DecisionSimulation[];
+    decisionDrivers?: XaiFeatureContribution[];
     mistake: string;
     whatShouldHaveBeenDone: string;
   }>;
   nextGameFocus: string[];
   championSpecificDrills: string[];
   roleSpecificAdvice: string[];
+  playerProfile?: PlayerProfileModel;
+  recurringPatterns?: RecurringPattern[];
+  insights?: Pick<CoachingInsights, 'decisionAccuracy' | 'playstyle' | 'skillRating' | 'improvementFocus'>;
 }
 
 export interface AdvancedMatchAnalysis {
@@ -388,6 +541,10 @@ export interface AdvancedMatchAnalysis {
   itemBuildReview?: ItemBuildReview;
   topMistakes: PrioritizedMistake[];
   recurringWeaknesses: string[];
+  encounterSegments: EncounterSegment[];
+  playerProfile: PlayerProfileModel;
+  recurringPatterns: RecurringPattern[];
+  insights: CoachingInsights;
   aiCoachInput: AiCoachStructuredInput;
   aiCoachSummary: AiCoachSummary;
   fallbackNotes: string[];

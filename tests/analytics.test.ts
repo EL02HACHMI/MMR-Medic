@@ -184,6 +184,13 @@ test('processMatchAnalysis returns advanced analytics blocks', () => {
   assert.ok(analysis.deathReview.targetDeaths.length >= 1);
   assert.ok(analysis.objectiveReview.trades.length >= 1);
   assert.ok(analysis.aiCoachInput.matchOverview.matchId === 'EUW1_TEST');
+  assert.ok(analysis.insights.decisionAccuracy >= 0 && analysis.insights.decisionAccuracy <= 100);
+  assert.ok(analysis.playerProfile.playstyle);
+  assert.ok(Array.isArray(analysis.recurringPatterns));
+  assert.ok(analysis.encounterSegments.length >= 1);
+  assert.ok(analysis.topMistakes[0]?.decisionContext?.simulations?.length >= 1);
+  assert.ok(Array.isArray(analysis.topMistakes[0]?.decisionContext?.xai));
+  assert.ok(analysis.aiCoachSummary.top3Mistakes[0]?.actionSimulations?.length >= 1);
 });
 
 test('top mistakes are capped to three and sorted by impact', () => {
@@ -220,6 +227,9 @@ test('item build analyzer returns structured recommendations', () => {
   assert.ok(review.coreItems.length > 0);
   assert.ok(review.recommendations.length > 0);
   assert.ok(review.aiPromptInput.enemyTeamComp);
+  assert.equal(review.mistakes.some(m => m.type === 'delayed_power_spike' && m.item === 'Profane Hydra'), false);
+  assert.equal(review.coreItems.some(item => item.games > 0), false);
+  assert.equal(new Set(review.invalidSuggestionsRemoved.map(row => `${row.item}:${row.reason}`)).size, review.invalidSuggestionsRemoved.length);
 });
 
 function buildMatchForChampion(championName: string, role = 'MIDDLE') {
@@ -377,7 +387,7 @@ test('guardrail blocks class mismatches for zed jinx yuumi mordekaiser brand kai
   assert.ok(kaisaReview.optimalBuild.some(item => ['Luden\'s Companion', 'Kraken Slayer'].includes(item.name)) || kaisaReview.optimalBuild.length > 0);
 });
 
-test('opgg-style preset fallback keeps champion identity when sample is low', () => {
+test('champion baseline fallback keeps champion identity when sample is low', () => {
   const itemCatalog = {
     6655: { name: 'Luden\'s Companion', tags: ['SpellDamage'] },
     4645: { name: 'Shadowflame', tags: ['SpellDamage'] },
@@ -395,5 +405,7 @@ test('opgg-style preset fallback keeps champion identity when sample is low', ()
   });
   assert.ok(review.optimalBuild.length >= 3);
   assert.equal(review.optimalBuild.some(item => item.name.includes('Youmuu')), false);
-  assert.ok(review.highElo.notes.some(note => note.includes('OP.GG-style')));
+  assert.ok(review.highElo.notes.some(note => note.includes('internal champion baseline')));
+  assert.equal(review.dataSource, 'fallback heuristic');
+  assert.equal(review.coreItems.some(item => item.games > 0), false);
 });

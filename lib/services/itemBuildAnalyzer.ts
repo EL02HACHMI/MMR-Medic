@@ -21,6 +21,9 @@ type ItemCatalog = Record<number, string | { name?: string; tags?: string[]; gol
 const TRINKETS = new Set([3340, 3363, 3364, 3513]);
 const CONSUMABLES = new Set([2003, 2010, 2031, 2033, 2055, 2138, 2139, 2140, 2141, 2142]);
 const BOOTS = new Set([3006, 3009, 3020, 3047, 3111, 3117, 3158]);
+const MIN_HIGH_ELO_MATCHES = 4;
+const MIN_HIGH_ELO_CONFIDENCE = 0.45;
+const MIN_SIMILARITY_SCORE = 0.58;
 const BOOT_NAMES = new Set([
   'Berserker\'s Greaves',
   'Boots of Swiftness',
@@ -30,6 +33,24 @@ const BOOT_NAMES = new Set([
   'Mobility Boots',
   'Ionian Boots of Lucidity',
 ]);
+const BOOT_NAME_PARTS = ['boots', 'greaves', 'steelcaps', 'treads', 'lucidity', 'sorcerer\'s shoes', 'swiftmarch', 'crimson lucidity'];
+const LOW_SIGNAL_ITEM_PARTS = [
+  'doran',
+  'long sword',
+  'glowing mote',
+  'rectrix',
+  'serrated dirk',
+  'caulfield',
+  'pickaxe',
+  'cloak of agility',
+  'cloth armor',
+  'null-magic mantle',
+  'ruby crystal',
+  'steel sigil',
+  'tunneler',
+  'brutalizer',
+  'boots',
+];
 
 const ITEM = {
   profaneHydra: 6698,
@@ -68,7 +89,7 @@ const TALON_DEFAULT = [
   ITEM.serylda,
 ];
 
-const OPGG_STYLE_REFERENCE: Record<string, { core: number[]; situational: number[]; boots?: number[] }> = {
+const CHAMPION_BASELINE_REFERENCE: Record<string, { core: number[]; situational: number[]; boots?: number[] }> = {
   Talon: { core: [6698, 3142, 6701, 3814, 6694], situational: [3071, 3026, 3156, 3123], boots: [3158] },
   Zed: { core: [6692, 3142, 3814, 6694, 6696], situational: [3071, 3026, 3156, 3123], boots: [3158] },
   Qiyana: { core: [6692, 3142, 3814, 6694, 6696], situational: [3071, 3026, 3123], boots: [3158] },
@@ -115,6 +136,33 @@ function itemIcon(itemId: number, catalog: ItemCatalog = {}): string | undefined
   return typeof entry === 'object' ? entry?.iconUrl : undefined;
 }
 
+function itemGoldTotal(itemId: number, catalog: ItemCatalog = {}): number | null {
+  const entry = catalog[itemId];
+  if (typeof entry !== 'object') return null;
+  const total = entry?.gold?.total;
+  return Number.isFinite(total) ? Number(total) : null;
+}
+
+function isBootItem(itemId: number, name: string, catalog: ItemCatalog = {}): boolean {
+  const lower = String(name || itemName(itemId, catalog)).toLowerCase();
+  const tags = new Set(itemTags(itemId, catalog));
+  return BOOTS.has(itemId) || BOOT_NAMES.has(name) || tags.has('Boots') || BOOT_NAME_PARTS.some(part => lower.includes(part));
+}
+
+function isLowSignalComponent(itemId: number, name: string, catalog: ItemCatalog = {}): boolean {
+  const lower = String(name || itemName(itemId, catalog)).toLowerCase();
+  if (isBootItem(itemId, name, catalog)) return lower === 'boots';
+  if (LOW_SIGNAL_ITEM_PARTS.some(part => lower.includes(part))) return true;
+  const total = itemGoldTotal(itemId, catalog);
+  return total != null && total > 0 && total < 1800;
+}
+
+function isMajorItem(item: ItemBuildEntry, catalog: ItemCatalog = {}): boolean {
+  const name = item.name || itemName(item.itemId, catalog);
+  if (isBootItem(item.itemId, name, catalog)) return true;
+  return !isLowSignalComponent(item.itemId, name, catalog);
+}
+
 function isRelevantItem(itemId: number, catalog: ItemCatalog = {}): boolean {
   if (!itemId || TRINKETS.has(itemId) || CONSUMABLES.has(itemId)) return false;
   const name = itemName(itemId, catalog);
@@ -154,16 +202,37 @@ export function extractItemPurchaseTimeline(ctx: TimelineContext, participantId:
 function completedBuild(participant: any, timeline: ItemBuildEntry[], catalog: ItemCatalog): ItemBuildEntry[] {
   const finalSet = new Set(finalItemIds(participant));
   const byId = new Map<number, ItemBuildEntry>();
+  let bootEntry: ItemBuildEntry | null = null;
   for (const item of timeline) {
-    if (finalSet.has(item.itemId) || BOOTS.has(item.itemId) || BOOT_NAMES.has(item.name)) {
-      if (!byId.has(item.itemId)) byId.set(item.itemId, { ...item, status: finalSet.has(item.itemId) ? 'kept' : item.status });
+    const boot = isBootItem(item.itemId, item.name, catalog);
+    if (boot) {
+      if (!bootEntry || (item.timestamp || 0) >= (bootEntry.timestamp || 0)) {
+        bootEntry = { ...item, status: finalSet.has(item.itemId) ? 'kept' : item.status };
+      }
+      continue;
+    }
+    if (finalSet.has(item.itemId) && isMajorItem(item, catalog)) {
+      if (!byId.has(item.itemId)) byId.set(item.itemId, { ...item, status: 'kept' });
     }
   }
   for (const [slot, itemId] of finalItemIds(participant).entries()) {
-    if (!byId.has(itemId)) {
+    const name = itemName(itemId, catalog);
+    const entry = {
+      itemId,
+      name,
+      iconUrl: itemIcon(itemId, catalog),
+      slot,
+      tags: itemTags(itemId, catalog),
+      status: 'final' as const,
+    };
+    if (isBootItem(itemId, name, catalog)) {
+      bootEntry = { ...entry, minute: bootEntry?.minute, timestamp: bootEntry?.timestamp };
+      continue;
+    }
+    if (!byId.has(itemId) && isMajorItem(entry, catalog)) {
       byId.set(itemId, {
         itemId,
-        name: itemName(itemId, catalog),
+        name,
         iconUrl: itemIcon(itemId, catalog),
         slot,
         tags: itemTags(itemId, catalog),
@@ -171,7 +240,9 @@ function completedBuild(participant: any, timeline: ItemBuildEntry[], catalog: I
       });
     }
   }
-  return [...byId.values()].filter(item => isRelevantItem(item.itemId, catalog));
+  const items = [...byId.values()];
+  if (bootEntry) items.splice(Math.min(1, items.length), 0, bootEntry);
+  return items.filter(item => isRelevantItem(item.itemId, catalog));
 }
 
 export function analyzeEnemyComposition(match: any, targetTeamId: number): EnemyCompositionProfile {
@@ -289,7 +360,7 @@ export function topSimilarReferences(current: {
 }, refs: SimilarMatchReference[], limit = 12): SimilarMatchReference[] {
   return refs
     .map(ref => ({ ...ref, similarityScore: similarity(current, ref) }))
-    .filter(ref => ref.champion === current.champion && ref.role === current.role)
+    .filter(ref => ref.champion === current.champion && ref.role === current.role && ref.similarityScore >= MIN_SIMILARITY_SCORE)
     .sort((a, b) => b.similarityScore - a.similarityScore)
     .slice(0, limit);
 }
@@ -354,15 +425,14 @@ function situationalIds(enemyComp: EnemyCompositionProfile): number[] {
 }
 
 function buildAggregateFromFallback(ids: number[], refs: SimilarMatchReference[], catalog: ItemCatalog): BuildAggregateItem[] {
-  const confidence = refs.length > 0 ? 0.45 : 0.2;
   return ids.map((itemId, index) => ({
     itemId,
     name: itemName(itemId, catalog),
     iconUrl: itemIcon(itemId, catalog),
-    pickRate: round(Math.max(confidence, 0.72 - index * 0.08), 3),
-    winRate: refs.length ? round(0.5 + Math.max(0, 0.08 - index * 0.01), 3) : 0.5,
+    pickRate: 0,
+    winRate: 0,
     averageOrder: index + 1,
-    games: refs.length,
+    games: 0,
     tags: itemTags(itemId, catalog),
   }));
 }
@@ -378,18 +448,18 @@ function buildEntries(ids: number[], catalog: ItemCatalog): ItemBuildEntry[] {
   }));
 }
 
-function opggStylePreset(champion: string, catalog: ItemCatalog): {
+function championBaselinePreset(champion: string, catalog: ItemCatalog): {
   core: ItemBuildEntry[];
   situational: ItemBuildEntry[];
   boots: ItemBuildEntry[];
   finalBuild: ItemBuildEntry[];
 } | null {
-  const preset = OPGG_STYLE_REFERENCE[champion];
+  const preset = CHAMPION_BASELINE_REFERENCE[champion];
   if (!preset) return null;
   const core = buildEntries(preset.core, catalog);
   const situational = buildEntries(preset.situational, catalog);
   const boots = buildEntries(preset.boots || [], catalog);
-  const finalBuild = buildEntries([...new Set([...(preset.boots || []), ...preset.core])].slice(0, 6), catalog);
+  const finalBuild = buildEntries([...new Set(preset.core)].slice(0, 6), catalog);
   return { core, situational, boots, finalBuild };
 }
 
@@ -548,7 +618,7 @@ function filterBuildEntries(items: ItemBuildEntry[], profile: ChampionProfile, e
     const cls = itemClass(item, catalog);
     const reason = guardrailReason({ profile, item, itemClassName: cls, enemyComp });
     const score = compatibilityScore({ profile, item, itemClassName: cls, enemyComp });
-    if (!reason && score >= 25) return true;
+    if (!reason && (cls === 'boots' || score >= 25)) return true;
     if (!reason && score < 25) {
       invalidSuggestionsRemoved.push({ item: item.name, reason: `Low compatibility score (${score}) for ${profile.primaryDamageType}/${profile.scalingType} profile.` });
       return false;
@@ -574,7 +644,7 @@ function filterAggregateItems(items: BuildAggregateItem[], profile: ChampionProf
       pickRate: item.pickRate,
       winRate: item.winRate,
     });
-    if (!reason && score >= 30) return true;
+    if (!reason && (cls === 'boots' || score >= 30)) return true;
     if (!reason && score < 30) {
       invalidSuggestionsRemoved.push({ item: item.name, reason: `Low compatibility score (${score}) for current champion/role context.` });
       return false;
@@ -585,6 +655,53 @@ function filterAggregateItems(items: BuildAggregateItem[], profile: ChampionProf
   return { filtered, invalidSuggestionsRemoved };
 }
 
+function dedupeInvalidSuggestions(rows: Array<{ item: string; reason: string }>): Array<{ item: string; reason: string }> {
+  const seen = new Set<string>();
+  const deduped: Array<{ item: string; reason: string }> = [];
+  for (const row of rows) {
+    const key = `${row.item}:${row.reason}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(row);
+  }
+  return deduped;
+}
+
+function dedupeRecommendations(recommendations: BuildRecommendation[]): BuildRecommendation[] {
+  const seen = new Set<string>();
+  const deduped: BuildRecommendation[] = [];
+  for (const rec of recommendations) {
+    const key = `${rec.type}:${rec.message}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(rec);
+  }
+  return deduped;
+}
+
+function dedupeItems<T extends { itemId: number }>(items: T[]): T[] {
+  const seen = new Set<number>();
+  return items.filter(item => {
+    if (seen.has(item.itemId)) return false;
+    seen.add(item.itemId);
+    return true;
+  });
+}
+
+function majorPurchaseTimeline(
+  purchases: ItemBuildEntry[],
+  playerBuild: ItemBuildEntry[],
+  optimalBuild: ItemBuildEntry[],
+  catalog: ItemCatalog
+): ItemBuildEntry[] {
+  const meaningfulIds = new Set([...playerBuild, ...optimalBuild].map(item => item.itemId));
+  const rows = purchases
+    .filter(item => meaningfulIds.has(item.itemId) || isMajorItem(item, catalog))
+    .filter(item => !isLowSignalComponent(item.itemId, item.name, catalog))
+    .sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+  return dedupeItems(rows);
+}
+
 function evaluateBuild(args: {
   playerBuild: ItemBuildEntry[];
   purchaseTimeline: ItemBuildEntry[];
@@ -592,36 +709,40 @@ function evaluateBuild(args: {
   situationalItems: BuildAggregateItem[];
   enemyComp: EnemyCompositionProfile;
   catalog: ItemCatalog;
+  champion: string;
+  role: string;
+  highEloReliable: boolean;
 }): { buildScore: number; mistakes: BuildMistake[]; recommendations: BuildRecommendation[] } {
-  const { playerBuild, purchaseTimeline, coreItems, situationalItems, enemyComp, catalog } = args;
+  const { playerBuild, purchaseTimeline, coreItems, situationalItems, enemyComp, catalog, champion, role, highEloReliable } = args;
   const playerIds = new Set(playerBuild.map(item => item.itemId));
   const mistakes: BuildMistake[] = [];
   const recommendations: BuildRecommendation[] = [];
   let score = 86;
 
-  for (const core of coreItems.slice(0, 3)) {
+  for (const [index, core] of coreItems.slice(0, 3).entries()) {
     if (!playerIds.has(core.itemId)) {
       score -= 13;
       mistakes.push({
         type: 'missing_core',
         item: core.name,
         message: `Missing high-value core item: ${core.name}.`,
-        impact: core.pickRate >= 0.65 ? 'high' : 'medium',
+        impact: index === 0 || (highEloReliable && core.pickRate >= 0.65) ? 'high' : 'medium',
       });
       recommendations.push({
         type: 'core',
         message: `Add ${core.name} to the core build.`,
-        reasoning: core.games > 0
+        reasoning: highEloReliable && core.games > 0
           ? `In similar high-elo samples this item appears in ${Math.round(core.pickRate * 100)}% of builds with ${Math.round(core.winRate * 100)}% win rate. It matches the champion's main spike pattern.`
-          : `The high-elo sample was too small, but this item matches the champion's main spike pattern and this enemy composition profile.`,
-        impact: core.pickRate >= 0.65 ? 'high' : 'medium',
-        tags: [core.games > 0 ? 'High-elo standard' : 'Composition heuristic'],
+          : `${core.name} is part of ${champion} ${role}'s champion-baseline spike because it supports the champion's damage profile, wave tempo, and first roam window. Low data confidence: no fake pick rate is shown.`,
+        impact: index === 0 || (highEloReliable && core.pickRate >= 0.65) ? 'high' : 'medium',
+        tags: [highEloReliable && core.games > 0 ? 'High-elo data' : 'Champion baseline'],
       });
     }
   }
 
   const firstCore = coreItems[0];
-  if (firstCore && itemOrder(playerBuild, firstCore.itemId) > 2) {
+  const firstCoreOrder = firstCore ? itemOrder(playerBuild, firstCore.itemId) : Number.POSITIVE_INFINITY;
+  if (firstCore && Number.isFinite(firstCoreOrder) && firstCoreOrder > 2) {
     score -= 10;
     const minute = purchaseTimeline.find(item => item.itemId === firstCore.itemId)?.minute;
     mistakes.push({
@@ -634,7 +755,7 @@ function evaluateBuild(args: {
     recommendations.push({
       type: 'order',
       message: `Move ${firstCore.name} earlier in the build order.`,
-      reasoning: `The first core item drives the level 9-13 kill-pressure window. Delaying it usually weakens roams and skirmish conversion.`,
+      reasoning: `The first core item drives ${champion}'s level 9-13 kill-pressure window. Delaying it weakens wave clear, roams, and skirmish conversion.`,
       impact: 'high',
       tags: ['Mistake'],
     });
@@ -696,7 +817,9 @@ function evaluateBuild(args: {
     recommendations.push({
       type: 'situational',
       message: `Best situational pool for this game: ${situationalNames}.`,
-      reasoning: `These items scored highest after combining similar-match frequency with this enemy composition profile.`,
+      reasoning: highEloReliable
+        ? `These items scored highest after combining similar-match frequency with this enemy composition profile.`
+        : `These are champion-compatible situational answers to the enemy comp; stats are hidden because sample confidence is low.`,
       impact: 'medium',
       tags: ['Situational adjustment'],
     });
@@ -705,7 +828,7 @@ function evaluateBuild(args: {
   return {
     buildScore: Math.round(clamp(score, 0, 100)),
     mistakes,
-    recommendations: recommendations.slice(0, 6),
+    recommendations: dedupeRecommendations(recommendations).slice(0, 6),
   };
 }
 
@@ -718,6 +841,8 @@ function buildPromptInput(args: {
   situationalItems: BuildAggregateItem[];
   mistakes: BuildMistake[];
   refs: SimilarMatchReference[];
+  confidence: number;
+  dataSource: 'high-elo data' | 'fallback heuristic';
   patch?: string;
   rank?: string;
 }): Record<string, any> {
@@ -731,6 +856,9 @@ function buildPromptInput(args: {
     playerBuild: args.playerBuild.map(item => ({ item: item.name, minute: item.minute })),
     highEloAggregatedBuildData: {
       sampleSize: args.refs.length,
+      confidence: args.confidence,
+      dataSource: args.dataSource,
+      warning: args.dataSource === 'fallback heuristic' ? 'Low data confidence - use champion baseline logic and do not cite pick rates or win rates.' : undefined,
       topSimilarMatches: args.refs.slice(0, 5).map(ref => ({
         matchId: ref.matchId,
         similarityScore: ref.similarityScore,
@@ -742,7 +870,7 @@ function buildPromptInput(args: {
       situationalItems: args.situationalItems.slice(0, 5),
     },
     detectedMistakes: args.mistakes,
-    instruction: 'You are a high-elo League coach. Never recommend items that contradict champion role, damage profile, scaling, or valid item classes. Reject noisy stats that break champion identity.',
+    instruction: 'You are a high-elo League coach. Champion identity overrides stats. Never cite pick rates when dataSource is fallback heuristic. Never recommend items that contradict champion role, damage profile, scaling, or valid item classes.',
   };
 }
 
@@ -771,15 +899,22 @@ export function analyzeItemBuild(args: {
     rankBracket: args.rank || 'unknown',
   };
   const similarRefs = topSimilarReferences(currentMatch, args.highEloReferences || [], 12);
-  const opggPreset = opggStylePreset(currentMatch.champion, catalog);
-  const aggregation = aggregateItems(similarRefs, catalog);
-  const fallbackIds = fallbackCoreIds(currentMatch.champion, enemyComp);
+  const averageSimilarity = similarRefs.length
+    ? similarRefs.reduce((sum, ref) => sum + (ref.similarityScore || 0), 0) / similarRefs.length
+    : 0;
+  const confidence = round(clamp((similarRefs.length / 12) * 0.7 + averageSimilarity * 0.3, 0, 0.95), 2);
+  const highEloReliable = similarRefs.length >= MIN_HIGH_ELO_MATCHES && confidence >= MIN_HIGH_ELO_CONFIDENCE;
+  const dataSource: 'high-elo data' | 'fallback heuristic' = highEloReliable ? 'high-elo data' : 'fallback heuristic';
+  const sourceRefs = highEloReliable ? similarRefs : [];
+  const baselinePreset = championBaselinePreset(currentMatch.champion, catalog);
+  const aggregation = aggregateItems(sourceRefs, catalog);
+  const fallbackIds = baselinePreset?.core.map(item => item.itemId) || fallbackCoreIds(currentMatch.champion, enemyComp);
   let coreItems = aggregation.coreItems.length >= 2
     ? aggregation.coreItems
-    : buildAggregateFromFallback(fallbackIds, similarRefs, catalog);
+    : buildAggregateFromFallback(fallbackIds, sourceRefs, catalog);
   let situationalItems = aggregation.situationalItems.length > 0
     ? aggregation.situationalItems
-    : buildAggregateFromFallback(situationalIds(enemyComp), similarRefs, catalog);
+    : buildAggregateFromFallback(situationalIds(enemyComp), sourceRefs, catalog);
   let optimalIds = aggregation.optimalIds.length >= 3 ? aggregation.optimalIds : coreItems.map(item => item.itemId);
   const purchaseTimeline = extractItemPurchaseTimeline(ctx, participant.participantId, catalog);
   const playerBuild = completedBuild(participant, purchaseTimeline, catalog);
@@ -787,7 +922,7 @@ export function analyzeItemBuild(args: {
   const coreGuardrail = filterAggregateItems(coreItems, profile, enemyComp, catalog);
   const situationalGuardrail = filterAggregateItems(situationalItems, profile, enemyComp, catalog);
   const optimalGuardrail = filterBuildEntries(optimalBuild, profile, enemyComp, catalog);
-  const invalidSuggestionsRemoved = [
+  let invalidSuggestionsRemoved = [
     ...coreGuardrail.invalidSuggestionsRemoved,
     ...situationalGuardrail.invalidSuggestionsRemoved,
     ...optimalGuardrail.invalidSuggestionsRemoved,
@@ -795,43 +930,44 @@ export function analyzeItemBuild(args: {
   coreItems = coreGuardrail.filtered;
   situationalItems = situationalGuardrail.filtered;
   optimalBuild = optimalGuardrail.filtered.length > 0 ? optimalGuardrail.filtered : buildEntries(fallbackIds.slice(0, 6), catalog);
-  if ((similarRefs.length < 4 || coreItems.length < 3 || optimalBuild.length < 4) && opggPreset) {
-    const opggCoreGuardrail = filterBuildEntries(opggPreset.core, profile, enemyComp, catalog);
-    const opggSituationalGuardrail = filterBuildEntries(opggPreset.situational, profile, enemyComp, catalog);
-    const opggFinalGuardrail = filterBuildEntries(opggPreset.finalBuild, profile, enemyComp, catalog);
-    if (opggCoreGuardrail.filtered.length >= 3) {
-      coreItems = opggCoreGuardrail.filtered.map((item, idx) => ({
+  if ((!highEloReliable || coreItems.length < 3 || optimalBuild.length < 4) && baselinePreset) {
+    const baselineCoreGuardrail = filterBuildEntries(baselinePreset.core, profile, enemyComp, catalog);
+    const baselineSituationalGuardrail = filterBuildEntries(baselinePreset.situational, profile, enemyComp, catalog);
+    const baselineFinalGuardrail = filterBuildEntries(baselinePreset.finalBuild, profile, enemyComp, catalog);
+    if (baselineCoreGuardrail.filtered.length >= 3) {
+      coreItems = baselineCoreGuardrail.filtered.map((item, idx) => ({
         itemId: item.itemId,
         name: item.name,
         iconUrl: item.iconUrl,
-        pickRate: round(Math.max(0.55, 0.82 - idx * 0.08), 3),
-        winRate: round(Math.max(0.5, 0.56 - idx * 0.01), 3),
+        pickRate: 0,
+        winRate: 0,
         averageOrder: idx + 1,
-        games: Math.max(similarRefs.length, 8),
+        games: 0,
         tags: item.tags || [],
       }));
     }
-    if (opggSituationalGuardrail.filtered.length > 0) {
-      situationalItems = opggSituationalGuardrail.filtered.map((item, idx) => ({
+    if (baselineSituationalGuardrail.filtered.length > 0) {
+      situationalItems = baselineSituationalGuardrail.filtered.map((item, idx) => ({
         itemId: item.itemId,
         name: item.name,
         iconUrl: item.iconUrl,
-        pickRate: round(Math.max(0.3, 0.48 - idx * 0.05), 3),
-        winRate: round(Math.max(0.5, 0.53 - idx * 0.01), 3),
+        pickRate: 0,
+        winRate: 0,
         averageOrder: idx + 3,
-        games: Math.max(similarRefs.length, 6),
+        games: 0,
         tags: item.tags || [],
       }));
     }
-    if (opggFinalGuardrail.filtered.length >= 4) {
-      optimalBuild = opggFinalGuardrail.filtered.slice(0, 6);
+    if (baselineFinalGuardrail.filtered.length >= 4) {
+      optimalBuild = baselineFinalGuardrail.filtered.slice(0, 6);
     }
     invalidSuggestionsRemoved.push(
-      ...opggCoreGuardrail.invalidSuggestionsRemoved,
-      ...opggSituationalGuardrail.invalidSuggestionsRemoved,
-      ...opggFinalGuardrail.invalidSuggestionsRemoved
+      ...baselineCoreGuardrail.invalidSuggestionsRemoved,
+      ...baselineSituationalGuardrail.invalidSuggestionsRemoved,
+      ...baselineFinalGuardrail.invalidSuggestionsRemoved
     );
   }
+  invalidSuggestionsRemoved = dedupeInvalidSuggestions(invalidSuggestionsRemoved);
   optimalIds = optimalBuild.map(item => item.itemId);
   const evaluation = evaluateBuild({
     playerBuild,
@@ -840,22 +976,31 @@ export function analyzeItemBuild(args: {
     situationalItems,
     enemyComp,
     catalog,
+    champion: currentMatch.champion,
+    role,
+    highEloReliable,
   });
-  const source = similarRefs.length > 0 ? (coreItems.some(item => item.games === 0) ? 'mixed' : 'riot_high_elo') : 'local_fallback';
-  const confidence = round(clamp((similarRefs.length / 12) * 0.7 + (aggregation.coreItems.length >= 2 ? 0.3 : 0.1), 0.1, 0.95), 2);
+  const source = highEloReliable ? 'riot_high_elo' : 'local_fallback';
   const notes = [];
-  if (similarRefs.length === 0) notes.push('No high-elo sample was available in cache/API budget; using composition-aware item heuristics.');
-  if (similarRefs.length > 0 && similarRefs.length < 5) notes.push('Small high-elo sample; recommendations blend aggregate data with matchup heuristics.');
-  if (opggPreset && similarRefs.length < 4) notes.push('Using OP.GG-style champion preset as reference due to limited high-elo sample.');
+  if (!highEloReliable) notes.push('Low data confidence - using champion baseline logic. Pick rates, win rates, and high-elo labels are hidden.');
+  if (similarRefs.length > 0 && !highEloReliable) notes.push(`${similarRefs.length} similar games found, below confidence threshold for statistical claims.`);
+  if (baselinePreset && !highEloReliable) notes.push('Using internal champion baseline reference due to limited reliable high-elo sample.');
   if (invalidSuggestionsRemoved.length > 0) notes.push(`Guardrails removed ${invalidSuggestionsRemoved.length} incompatible item suggestions.`);
   const antiHealSuggestion = profile.primaryDamageType === 'AP'
     ? 'Use AP anti-heal (Oblivion Orb path) when healing becomes fight-deciding.'
     : profile.primaryDamageType === 'AD'
       ? 'Use AD anti-heal (Executioner path) when healing becomes fight-deciding.'
       : 'Pick anti-heal based on your active damage profile in this match.';
+  const baselineBoots = baselinePreset
+    ? filterBuildEntries(baselinePreset.boots, profile, enemyComp, catalog).filtered.slice(0, 1)
+    : [];
+  const recommendedBoots = dedupeItems([
+    ...optimalBuild.filter(item => isBootItem(item.itemId, item.name, catalog)),
+    ...baselineBoots,
+  ]).slice(0, 1);
   const recommendedBuild = {
     core: optimalBuild.slice(0, 3),
-    boots: optimalBuild.filter(item => BOOTS.has(item.itemId) || BOOT_NAMES.has(item.name)).slice(0, 1),
+    boots: recommendedBoots,
     situational: situationalItems.slice(0, 3).map(item => ({ itemId: item.itemId, name: item.name, iconUrl: item.iconUrl, tags: item.tags })),
     finalBuildExample: optimalBuild.slice(0, 6),
   };
@@ -868,6 +1013,42 @@ export function analyzeItemBuild(args: {
     ? `Lane opponent is ${opponent.championName}. Build path prioritizes ${profile.primaryDamageType === 'AP' ? 'AP burst windows with magic penetration' : 'AD spikes with armor penetration where needed'}.`
     : 'Lane opponent was unavailable; build path uses role and enemy-comp logic.';
   const coachExplanation = `${profile.primaryDamageType}/${profile.scalingType} profile with ${enemyComp.tanks + enemyComp.bruisers} frontline targets. ${antiHealSuggestion}`;
+  const sourceTag = highEloReliable ? 'High-elo data' : 'Champion baseline';
+  const corePath = optimalBuild.slice(0, 5);
+  const situationalPool = recommendedBuild.situational.filter(item => !corePath.some(core => core.itemId === item.itemId));
+  const antiTankItems = dedupeItems([
+    ...corePath.filter(item => itemClass(item, catalog) === 'armor_pen' || itemClass(item, catalog) === 'magic_pen'),
+    ...situationalPool.filter(item => itemClass(item, catalog) === 'armor_pen' || itemClass(item, catalog) === 'ad_bruiser'),
+  ]);
+  const antiHealItems = situationalPool.filter(item => item.name.toLowerCase().includes('executioner') || item.name.toLowerCase().includes('mortal') || item.name.toLowerCase().includes('oblivion') || item.name.toLowerCase().includes('morello'));
+  const defensiveItems = situationalPool.filter(item => itemClass(item, catalog) === 'defensive');
+  const alternativeBuilds = [
+    {
+      name: 'snowball',
+      items: dedupeItems([...corePath.slice(0, 4), ...situationalPool.filter(item => itemClass(item, catalog) === 'lethality').slice(0, 1)]).slice(0, 5),
+      reasoning: `Use when ${currentMatch.champion} is ahead and can convert wave tempo into fog pressure and picks.`,
+      tags: [sourceTag],
+    },
+    {
+      name: 'behind',
+      items: dedupeItems([...corePath.slice(0, 2), ...defensiveItems, ...corePath.slice(2)]).slice(0, 5),
+      reasoning: 'Use when enemy burst or pick tools mean surviving the first CC chain is more valuable than one extra damage component.',
+      tags: ['Situational adjustment'],
+    },
+    {
+      name: 'anti-tank',
+      items: dedupeItems([...corePath.slice(0, 2), ...antiTankItems, ...corePath.slice(2)]).slice(0, 5),
+      reasoning: 'Use when frontline durability blocks your normal burst pattern and penetration becomes the highest-value damage conversion.',
+      tags: ['Situational adjustment'],
+    },
+    {
+      name: 'anti-heal',
+      items: dedupeItems([...corePath.slice(0, 2), ...antiHealItems, ...corePath.slice(2)]).slice(0, 5),
+      reasoning: 'Use when healing or shielding is deciding fights and your team does not already have reliable Grievous Wounds.',
+      tags: ['Situational adjustment'],
+    },
+  ].filter(path => path.items.length > 0 && (path.name !== 'anti-heal' || antiHealItems.length > 0));
+  const filteredTimeline = majorPurchaseTimeline(purchaseTimeline, playerBuild, optimalBuild, catalog);
 
   return {
     buildScore: evaluation.buildScore,
@@ -878,26 +1059,7 @@ export function analyzeItemBuild(args: {
     coreItems,
     situationalItems,
     recommendedBuild,
-    alternativeBuilds: [
-      {
-        name: 'Core consistency path',
-        items: optimalBuild.slice(0, 5),
-        reasoning: 'Default line that respects champion identity and strongest compatible spikes.',
-        tags: [similarRefs.length > 0 ? 'High-elo standard' : 'Composition heuristic'],
-      },
-      {
-        name: 'Frontline adaptation path',
-        items: [...optimalBuild.slice(0, 2), ...recommendedBuild.situational.filter(item => !optimalBuild.some(core => core.itemId === item.itemId)).slice(0, 3)],
-        reasoning: 'Use when the enemy frontline is hard to burst and penetration/extended-fight value is required.',
-        tags: ['Situational adjustment'],
-      },
-      {
-        name: 'Survive burst/CC path',
-        items: [...optimalBuild.filter(item => itemClass(item, catalog) === 'defensive').slice(0, 1), ...optimalBuild.slice(0, 4)].slice(0, 5),
-        reasoning: 'Use when enemy burst and pick tools force you to survive first, then deal damage.',
-        tags: ['Situational adjustment'],
-      },
-    ],
+    alternativeBuilds,
     mistakes: evaluation.mistakes,
     recommendations: evaluation.recommendations,
     enemyComp,
@@ -909,10 +1071,10 @@ export function analyzeItemBuild(args: {
       rankBracket: args.rank,
     },
     reasoning: {
-      championIdentity: `${currentMatch.champion} is treated as ${profile.primaryDamageType} ${profile.scalingType} (${profile.role}).`,
+      championIdentity: `${currentMatch.champion} is treated as ${profile.primaryDamageType} ${profile.scalingType} (${profile.role}). Allowed item classes: ${profile.validItemClasses.join(', ')}. Forbidden item classes: ${profile.forbiddenItemClasses.join(', ')}.`,
       enemyCompRead: `Enemy comp has ${enemyComp.tanks} tanks, ${enemyComp.bruisers} bruisers, ${enemyComp.squishies} squishies with CC ${enemyComp.ccLevel}/100.`,
       matchupLogic,
-      highEloCoachExplanation: coachExplanation,
+      highEloCoachExplanation: highEloReliable ? coachExplanation : `Low data confidence - using champion baseline logic. ${coachExplanation}`,
     },
     nextGameRule: `Never buy items outside ${profile.primaryDamageType}/${profile.scalingType} classes unless a specific matchup condition justifies it.`,
     highElo: {
@@ -922,7 +1084,15 @@ export function analyzeItemBuild(args: {
       aggregationConfidence: confidence,
       notes,
     },
-    itemPurchaseTimeline: purchaseTimeline.map(item => ({
+    issues: currentBuildIssues,
+    confidence,
+    dataSource,
+    explanation: {
+      championIdentity: `${currentMatch.champion} is ${profile.primaryDamageType} ${profile.scalingType}; incompatible item classes are hard-blocked before recommendation.`,
+      enemyCompLogic: `Enemy comp: ${enemyComp.tanks + enemyComp.bruisers} frontline, ${enemyComp.squishies} squishies, CC ${enemyComp.ccLevel}/100, sustain ${enemyComp.healingShielding}/100.`,
+      highEloCoachExplanation: highEloReliable ? coachExplanation : `Low data confidence - using champion baseline logic. ${coachExplanation}`,
+    },
+    itemPurchaseTimeline: filteredTimeline.map(item => ({
       ...item,
       name: `${item.name}${item.minute != null ? ` (${formatTimestamp((item.timestamp || 0))})` : ''}`,
     })),
@@ -935,6 +1105,8 @@ export function analyzeItemBuild(args: {
       situationalItems,
       mistakes: evaluation.mistakes,
       refs: similarRefs,
+      confidence,
+      dataSource,
       patch,
       rank: args.rank,
     }),

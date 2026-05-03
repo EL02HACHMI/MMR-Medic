@@ -14,7 +14,7 @@ import {
   ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid, BarChart, Bar, AreaChart, Area, ReferenceLine,
   RadialBarChart, RadialBar, PolarAngleAxis,
 } from 'recharts';
-import { ArrowLeft, Brain, ShieldAlert, Target, Stethoscope, Loader2, Sparkles, TrendingDown, Trophy, AlertTriangle, Swords, Activity, Eye, Flag, Skull, Users, Coins, LineChart as LineChartIcon } from 'lucide-react';
+import { ArrowLeft, Brain, ShieldAlert, Target, Stethoscope, Loader2, Sparkles, TrendingDown, Trophy, AlertTriangle, Swords, Activity, Eye, Flag, Skull, Users, Coins, LineChart as LineChartIcon, BookOpen, CheckSquare, Layers, Zap, ChevronRight, Shield, Star } from 'lucide-react';
 import { toast } from 'sonner';
 
 function labelColor(color) {
@@ -50,6 +50,8 @@ export default function Dashboard() {
   const [selectedMatchId, setSelectedMatchId] = useState(null);
   const [gameReview, setGameReview] = useState(null);
   const [gameReviewLoading, setGameReviewLoading] = useState(false);
+  const [drCoach, setDrCoach] = useState(null);
+  const [drCoachLoading, setDrCoachLoading] = useState(false);
 
   useEffect(() => {
     const cached = sessionStorage.getItem(`mmr:${puuid}`);
@@ -89,6 +91,27 @@ export default function Dashboard() {
       toast.error('Coach failed');
     } finally {
       setCoachLoading(false);
+    }
+  }
+
+  async function getDrCoach() {
+    setDrCoachLoading(true);
+    try {
+      const res = await fetch('/api/ai/coach', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ puuid, profile: data }),
+      });
+      const d = await res.json();
+      if (!res.ok || d.error) {
+        toast.error(d.message || d.error || 'DR Coach failed');
+      } else {
+        setDrCoach(d.report);
+      }
+    } catch {
+      toast.error('DR Coach failed to load');
+    } finally {
+      setDrCoachLoading(false);
     }
   }
 
@@ -246,78 +269,13 @@ export default function Dashboard() {
             </CardContent>
           </Card>
 
-          {/* Prescription */}
-          <Card className="border-cyan-500/30 bg-gradient-to-br from-cyan-950/40 to-slate-900/50 lg:col-span-3">
-            <CardHeader>
-              <div className="flex items-center justify-between">
-                <div>
-                  <CardTitle className="flex items-center gap-2">
-                    <Brain className="h-5 w-5 text-cyan-400" /> The Prescription
-                  </CardTitle>
-                  <CardDescription>Uses GPT-5 when configured, with a local stats-based fallback</CardDescription>
-                </div>
-                {!coaching && (
-                  <Button onClick={getCoaching} disabled={coachLoading} className="gap-2 bg-gradient-to-r from-cyan-500 to-blue-600">
-                    {coachLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-                    {coachLoading ? 'Consulting...' : 'Generate Prescription'}
-                  </Button>
-                )}
-              </div>
-            </CardHeader>
-            {coaching && (
-              <CardContent className="grid gap-4 md:grid-cols-3">
-                <PrescriptionCard
-                  icon={<Target className="h-5 w-5 text-amber-400" />}
-                  title={coaching.triage?.title || 'Triage'}
-                  body={coaching.triage?.verdict}
-                  tags={[
-                    coaching.triage?.bestChamp && { label: `Main: ${coaching.triage.bestChamp}`, color: 'green' },
-                    coaching.triage?.worstChamp && { label: `Bench: ${coaching.triage.worstChamp}`, color: 'red' },
-                  ].filter(Boolean)}
-                />
-                <PrescriptionCard
-                  icon={<TrendingDown className="h-5 w-5 text-rose-400" />}
-                  title={coaching.macro?.title || 'Macro Leak'}
-                  body={coaching.macro?.verdict}
-                  tags={coaching.macro?.primaryLeak ? [{ label: coaching.macro.primaryLeak, color: 'red' }] : []}
-                />
-                <div className="rounded-lg border border-cyan-500/30 bg-cyan-500/5 p-4">
-                  <div className="mb-3 flex items-center gap-2">
-                    <ShieldAlert className="h-5 w-5 text-cyan-400" />
-                    <h3 className="font-semibold">{coaching.fixStrategy?.title || 'Fix Protocol'}</h3>
-                  </div>
-                  {coaching.fixStrategy?.restrictedPool?.length > 0 && (
-                    <div className="mb-3">
-                      <div className="text-xs uppercase text-slate-500">Restricted pool</div>
-                      <div className="mt-1 flex flex-wrap gap-1">
-                        {coaching.fixStrategy.restrictedPool.map(c => (
-                          <Badge key={c} variant="outline" className="border-cyan-500/30 text-cyan-300">{c}</Badge>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                  {coaching.fixStrategy?.antiTilt && (
-                    <div className="mb-3 text-sm">
-                      <span className="text-xs uppercase text-slate-500">Anti-tilt</span>
-                      <p className="text-slate-200">{coaching.fixStrategy.antiTilt}</p>
-                    </div>
-                  )}
-                  {coaching.fixStrategy?.threeSteps?.length > 0 && (
-                    <ol className="space-y-1 text-sm text-slate-300">
-                      {coaching.fixStrategy.threeSteps.map((s, i) => (
-                        <li key={i} className="flex gap-2"><span className="font-bold text-cyan-400">{i + 1}.</span>{s}</li>
-                      ))}
-                    </ol>
-                  )}
-                </div>
-              </CardContent>
-            )}
-            {!coaching && !coachLoading && (
-              <CardContent>
-                <p className="text-sm text-slate-400">Click "Generate Prescription" to get your personalized coaching plan based on the last {matchStats.length} games.</p>
-              </CardContent>
-            )}
-          </Card>
+          {/* DR Coach Premium */}
+          <DrCoachCard
+            report={drCoach}
+            loading={drCoachLoading}
+            onGenerate={getDrCoach}
+            matchCount={matchStats.length}
+          />
 
           {/* Carry / Int Review */}
           <Card className="border-white/10 bg-slate-900/50 lg:col-span-3">
@@ -575,6 +533,7 @@ function GameReviewPanel({ impact, review, loading, onAnalyze }) {
   const coaching = review?.coaching;
   const reviewImpact = review?.impact || impact;
   const advanced = review?.advancedAnalysis;
+  const hasStructuredCoach = Boolean(advanced?.aiCoachSummary?.top3Mistakes?.length);
   return (
     <Card className="border-cyan-500/30 bg-slate-900/60 lg:col-span-3">
       <CardHeader>
@@ -628,25 +587,35 @@ function GameReviewPanel({ impact, review, loading, onAnalyze }) {
 
         {coaching && (
           <div className="space-y-4">
-            <CoachingSection title="What You Did Well" items={coaching.whatYouDidWell} />
-            <CoachingSection title="Areas for Improvement" items={coaching.areasForImprovement} />
+            {hasStructuredCoach ? (
+              <AiCoachSummarySection analysis={advanced} />
+            ) : (
+              <>
+                <CoachingSection title="What You Did Well" items={coaching.whatYouDidWell} />
+                <CoachingSection title="Areas for Improvement" items={coaching.areasForImprovement} />
+              </>
+            )}
             <ItemBuildReviewSection review={coaching.itemBuildReview} />
-            <div className="rounded-lg border border-white/10 bg-slate-950/50 p-4">
-              <h4 className="font-semibold text-slate-100">Performance</h4>
-              <p className="mt-2 text-sm leading-relaxed text-slate-300">{coaching.performance?.verdict}</p>
-            </div>
-            {coaching.keyTakeaways?.length > 0 && (
-              <div className="rounded-lg border border-white/10 bg-slate-950/50 p-4">
-                <h4 className="font-semibold text-slate-100">Key Takeaways for Next Game</h4>
-                <ol className="mt-3 space-y-2 text-sm text-slate-300">
-                  {coaching.keyTakeaways.map((takeaway, i) => (
-                    <li key={i} className="flex gap-2">
-                      <span className="font-bold text-cyan-400">{i + 1}.</span>
-                      <span>{takeaway}</span>
-                    </li>
-                  ))}
-                </ol>
-              </div>
+            {!hasStructuredCoach && (
+              <>
+                <div className="rounded-lg border border-white/10 bg-slate-950/50 p-4">
+                  <h4 className="font-semibold text-slate-100">Performance</h4>
+                  <p className="mt-2 text-sm leading-relaxed text-slate-300">{coaching.performance?.verdict}</p>
+                </div>
+                {coaching.keyTakeaways?.length > 0 && (
+                  <div className="rounded-lg border border-white/10 bg-slate-950/50 p-4">
+                    <h4 className="font-semibold text-slate-100">Key Takeaways for Next Game</h4>
+                    <ol className="mt-3 space-y-2 text-sm text-slate-300">
+                      {coaching.keyTakeaways.map((takeaway, i) => (
+                        <li key={i} className="flex gap-2">
+                          <span className="font-bold text-cyan-400">{i + 1}.</span>
+                          <span>{takeaway}</span>
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                )}
+              </>
             )}
           </div>
         )}
@@ -694,6 +663,7 @@ function AdvancedAnalysisTabs({ analysis }) {
         <TabsTrigger value="overview">Overview</TabsTrigger>
         <TabsTrigger value="review">Review</TabsTrigger>
         <TabsTrigger value="macro">Macro</TabsTrigger>
+        <TabsTrigger value="insights">Insights</TabsTrigger>
         <TabsTrigger value="coach">AI Coach</TabsTrigger>
       </TabsList>
 
@@ -718,6 +688,11 @@ function AdvancedAnalysisTabs({ analysis }) {
         <ObjectiveReviewSection analysis={analysis} />
         <TeamfightReviewSection analysis={analysis} />
         <GoldEfficiencySection analysis={analysis} />
+      </TabsContent>
+
+      <TabsContent value="insights" className="grid gap-4 lg:grid-cols-2">
+        <InsightsSection analysis={analysis} />
+        <EncounterSegmentsSection analysis={analysis} />
       </TabsContent>
 
       <TabsContent value="coach">
@@ -839,6 +814,16 @@ function TopMistakesSection({ analysis }) {
             </div>
             <p className="mt-2 text-sm text-slate-300">{mistake.evidence}</p>
             <p className="mt-1 text-xs text-cyan-300">{mistake.practicalFix}</p>
+            {mistake.decisionContext?.simulations?.[0] && (
+              <div className="mt-2 flex flex-wrap gap-2 text-xs">
+                <Badge variant="outline" className="text-cyan-300">
+                  Best action: {mistake.decisionContext.simulations[0].action} {mistake.decisionContext.simulations[0].estimatedWinProbability}%
+                </Badge>
+                <Badge variant="outline" className="text-amber-300">
+                  Taken estimate: {mistake.decisionContext.chosenActionEstimate}%
+                </Badge>
+              </div>
+            )}
           </div>
         ))}
       </div>
@@ -961,35 +946,131 @@ function GoldEfficiencySection({ analysis }) {
   );
 }
 
-function AiCoachSummarySection({ analysis }) {
-  const coach = analysis.aiCoachSummary || {};
+function InsightsSection({ analysis }) {
+  const insights = analysis.insights || {};
+  const profile = insights.playerProfile || analysis.playerProfile || {};
+  const rating = insights.skillRating || {};
+  const patterns = insights.recurringPatterns || analysis.recurringPatterns || [];
+  const model = insights.modelMetadata || {};
   return (
-    <AnalyticsPanel title="AI Coach Summary" icon={<Brain className="h-4 w-4 text-cyan-400" />}>
-      <p className="text-sm leading-relaxed text-slate-300">{coach.mainDiagnosis}</p>
-      <div className="mt-4 grid gap-4 lg:grid-cols-3">
-        <div>
-          <div className="mb-2 text-xs font-semibold uppercase text-rose-400">Timestamped Examples</div>
-          <div className="space-y-2">
-            {(coach.top3Mistakes || []).map((item, i) => (
-              <div key={i} className="rounded-md border border-white/5 bg-slate-900/60 p-3 text-sm">
-                <div className="font-medium text-slate-100">{item.time} - {item.mistake}</div>
-                <p className="mt-1 text-cyan-300">{item.whatShouldHaveBeenDone}</p>
-              </div>
-            ))}
+    <AnalyticsPanel title="Decision Intelligence" icon={<Brain className="h-4 w-4 text-cyan-400" />}>
+      <div className="mb-3 grid grid-cols-2 gap-2">
+        <SmallMetric label="Decision accuracy" value={`${insights.decisionAccuracy ?? '-'}/100`} />
+        <SmallMetric label="Playstyle" value={insights.playstyle || profile.playstyle || '-'} />
+        <SmallMetric label="Skill signal" value={rating.label || '-'} />
+        <SmallMetric label="Deviation" value={rating.deviation != null ? `${rating.deviation > 0 ? '+' : ''}${rating.deviation}` : '-'} />
+      </div>
+      <div className="grid gap-2 md:grid-cols-4">
+        <SmallMetric label="Aggression" value={`${profile.aggressionScore ?? '-'}/100`} />
+        <SmallMetric label="Greed" value={`${profile.greedScore ?? '-'}/100`} />
+        <SmallMetric label="Objective discipline" value={`${profile.objectiveDisciplineScore ?? '-'}/100`} />
+        <SmallMetric label="Fight selection" value={`${profile.fightSelectionScore ?? '-'}/100`} />
+      </div>
+      <div className="mt-4 space-y-2">
+        <div className="text-xs font-semibold uppercase text-rose-400">Recurring patterns</div>
+        {patterns.slice(0, 3).map(pattern => (
+          <div key={pattern.id || pattern.pattern} className="rounded-md border border-white/5 bg-slate-900/60 p-3 text-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium text-slate-100">{pattern.pattern}</span>
+              <Badge variant="outline" className="text-amber-300">impact {pattern.averageImpact}</Badge>
+            </div>
+            <p className="mt-1 text-slate-300">{pattern.recommendation}</p>
           </div>
+        ))}
+      </div>
+      <div className="mt-4 rounded-md border border-cyan-500/20 bg-cyan-500/10 p-3 text-xs text-cyan-100">
+        Model mode: {model.winProbability?.family || 'baseline'} + {model.decisionEngine?.family || 'decision engine'}.
+        {model.winProbability?.trainingStatus === 'rule_based_baseline' ? ' Ready for trained ML artifacts when available.' : ''}
+      </div>
+    </AnalyticsPanel>
+  );
+}
+
+function EncounterSegmentsSection({ analysis }) {
+  const segments = analysis.encounterSegments || analysis.insights?.encounterSegments || [];
+  return (
+    <AnalyticsPanel title="Event Segmentation" icon={<Activity className="h-4 w-4 text-emerald-400" />}>
+      <div className="space-y-2">
+        {segments.slice(0, 8).map(segment => (
+          <div key={segment.id} className="rounded-md border border-white/5 bg-slate-900/60 p-3 text-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium text-slate-100">{segment.startTime}-{segment.endTime} - {segment.type}</span>
+              <Badge variant="outline" className={segment.outcome === 'won' ? 'text-emerald-400' : segment.outcome === 'lost' ? 'text-rose-400' : 'text-slate-300'}>
+                {segment.outcome}
+              </Badge>
+            </div>
+            <p className="mt-1 text-slate-400">{segment.coachingRead}</p>
+          </div>
+        ))}
+      </div>
+    </AnalyticsPanel>
+  );
+}
+
+function CoachMistakeCard({ item, index }) {
+  const title = item.biggestMistake || item.mistake;
+  const alternative = item.whatToDoInstead || item.whatShouldHaveBeenDone;
+  const bestSim = item.actionSimulations?.[0];
+  const drivers = item.decisionDrivers || [];
+  return (
+    <div className="rounded-md border border-white/5 bg-slate-900/60 p-4 text-sm">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <span className="font-semibold text-slate-100">Mistake {index + 1}</span>
+        <Badge variant="outline" className="border-rose-500/30 text-rose-300">{item.time}</Badge>
+      </div>
+      <div className="space-y-3">
+        <div>
+          <div className="text-xs font-semibold uppercase text-rose-400">1. Biggest mistake</div>
+          <p className="mt-1 text-slate-100">{title}</p>
+          {item.context && <p className="mt-1 text-xs text-slate-500">{item.context}</p>}
         </div>
         <div>
-          <div className="mb-2 text-xs font-semibold uppercase text-cyan-400">Next-game focus</div>
-          <ul className="space-y-2 text-sm text-slate-300">
-            {(coach.nextGameFocus || []).map((item, i) => <li key={i}>- {item}</li>)}
-          </ul>
+          <div className="text-xs font-semibold uppercase text-amber-400">2. Why it was bad</div>
+          <p className="mt-1 text-slate-300">{item.whyItWasBad}</p>
+          {item.winProbabilityBefore != null && item.winProbabilityAfter != null && (
+            <Badge variant="outline" className="mt-2 border-amber-500/30 text-amber-300">
+              Win impact: {item.winProbabilityBefore}% &rarr; {item.winProbabilityAfter}%
+            </Badge>
+          )}
+          {bestSim && (
+            <Badge variant="outline" className="ml-2 mt-2 border-cyan-500/30 text-cyan-300">
+              Best sim: {bestSim.action} {bestSim.estimatedWinProbability}% ({bestSim.deltaVsPlayerAction > 0 ? '+' : ''}{bestSim.deltaVsPlayerAction})
+            </Badge>
+          )}
         </div>
         <div>
-          <div className="mb-2 text-xs font-semibold uppercase text-emerald-400">Drills and role advice</div>
-          <ul className="space-y-2 text-sm text-slate-300">
-            {[...(coach.championSpecificDrills || []), ...(coach.roleSpecificAdvice || [])].map((item, i) => <li key={i}>- {item}</li>)}
-          </ul>
+          <div className="text-xs font-semibold uppercase text-cyan-400">3. What to do instead</div>
+          <p className="mt-1 text-cyan-200">{alternative}</p>
         </div>
+        <div>
+          <div className="text-xs font-semibold uppercase text-emerald-400">4. When to apply it next game</div>
+          <p className="mt-1 text-slate-300">{item.whenToApplyNextGame}</p>
+        </div>
+        {drivers.length > 0 && (
+          <div>
+            <div className="text-xs font-semibold uppercase text-slate-500">Decision drivers</div>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {drivers.map(driver => (
+                <Badge key={driver.feature} variant="outline" className={driver.direction === 'positive' ? 'text-emerald-400' : driver.direction === 'negative' ? 'text-rose-400' : 'text-slate-300'}>
+                  {driver.feature}: {driver.contribution}
+                </Badge>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function AiCoachSummarySection({ analysis }) {
+  const coach = analysis?.aiCoachSummary || {};
+  const mistakes = (coach.top3Mistakes || []).slice(0, 3);
+  return (
+    <AnalyticsPanel title="AI Coach Review" icon={<Brain className="h-4 w-4 text-cyan-400" />}>
+      <p className="text-sm leading-relaxed text-slate-300">{coach.mainDiagnosis}</p>
+      <div className="mt-4 grid gap-3 lg:grid-cols-3">
+        {mistakes.map((item, i) => <CoachMistakeCard key={`${item.time}-${i}`} item={item} index={i} />)}
       </div>
       {analysis.fallbackNotes?.length > 0 && (
         <div className="mt-4 rounded-md border border-amber-500/20 bg-amber-500/10 p-3 text-xs text-amber-200">
@@ -1065,9 +1146,9 @@ function CompactItemRow({ items = [] }) {
   );
 }
 
-function BuildTimeline({ items = [], optimal = [], highEloSample = 0 }) {
+function BuildTimeline({ items = [], optimal = [], dataSource }) {
   const optimalIds = new Set(optimal.map(item => item.itemId));
-  const recommendedLabel = highEloSample > 0 ? 'High-elo standard' : 'Recommended';
+  const recommendedLabel = dataSource === 'high-elo data' ? 'Recommended from data' : 'Champion baseline';
   return (
     <div>
       <div className="mb-2 text-xs font-semibold uppercase text-slate-500">Item purchase timeline</div>
@@ -1085,7 +1166,7 @@ function BuildTimeline({ items = [], optimal = [], highEloSample = 0 }) {
                   <div className="truncate text-sm font-medium text-slate-100">{String(item.name || '').replace(/\s\(\d+:\d+\)$/, '')}</div>
                 </div>
                 <Badge variant="outline" className={`mt-2 ${recommended ? 'text-emerald-400' : 'text-amber-400'}`}>
-                  {recommended ? recommendedLabel : 'Check order'}
+                  {recommended ? recommendedLabel : 'Built path'}
                 </Badge>
               </div>
             );
@@ -1145,8 +1226,10 @@ function ItemBuildReviewSection({ review }) {
         </div>
         <div className="flex flex-wrap gap-2">
           <Badge variant="outline" className={scoreTone(review.buildScore)}>Build Score: {review.buildScore}/100</Badge>
-          <Badge variant="outline" className="text-cyan-300">{review.highElo?.sampleSize || 0} similar high-elo games</Badge>
-          <Badge variant="outline" className="text-slate-300">Confidence {Math.round((review.highElo?.aggregationConfidence || 0) * 100)}%</Badge>
+          <Badge variant="outline" className={review.dataSource === 'high-elo data' ? 'text-cyan-300' : 'text-amber-300'}>
+            {review.dataSource === 'high-elo data' ? `${review.highElo?.sampleSize || 0} similar high-elo games` : 'Low data confidence - champion baseline logic'}
+          </Badge>
+          <Badge variant="outline" className="text-slate-300">Confidence {Math.round(((review.confidence ?? review.highElo?.aggregationConfidence) || 0) * 100)}%</Badge>
         </div>
       </div>
 
@@ -1161,7 +1244,7 @@ function ItemBuildReviewSection({ review }) {
       <div className="mt-5 space-y-5">
         <BuildPath title="Your build" items={review.playerBuild} />
         <BuildPath title="What you should build instead" items={review.optimalBuild} tone="emerald" />
-        <BuildTimeline items={review.itemPurchaseTimeline} optimal={review.optimalBuild} highEloSample={review.highElo?.sampleSize || 0} />
+        <BuildTimeline items={review.itemPurchaseTimeline} optimal={review.optimalBuild} dataSource={review.dataSource} />
       </div>
 
       <div className="mt-5 grid gap-4 lg:grid-cols-2">
@@ -1198,7 +1281,7 @@ function ItemBuildReviewSection({ review }) {
                   <span className="truncate text-slate-200">{item.name}</span>
                 </span>
                 <span className="text-xs text-slate-500">
-                  {item.games > 0 ? `${Math.round(item.pickRate * 100)}% pick - ${Math.round(item.winRate * 100)}% WR` : 'composition fallback'}
+                  {review.dataSource === 'high-elo data' && item.games > 0 ? `${Math.round(item.pickRate * 100)}% pick - ${Math.round(item.winRate * 100)}% WR` : 'champion baseline'}
                 </span>
               </div>
             ))}
@@ -1270,5 +1353,453 @@ function PrescriptionCard({ icon, title, body, tags = [] }) {
         </div>
       )}
     </div>
+  );
+}
+
+// ─── DR Coach Premium Components ──────────────────────────────────────────────
+
+function gradeColor(grade) {
+  return { S: 'text-yellow-300 border-yellow-400/40 bg-yellow-400/10', A: 'text-emerald-400 border-emerald-500/30 bg-emerald-500/10', B: 'text-cyan-300 border-cyan-500/30 bg-cyan-500/10', C: 'text-amber-400 border-amber-500/30 bg-amber-500/10', D: 'text-rose-400 border-rose-500/30 bg-rose-500/10' }[grade] || 'text-slate-400';
+}
+
+function severityColor(sev) {
+  return { high: 'text-rose-400 border-rose-500/30 bg-rose-500/10', medium: 'text-amber-400 border-amber-500/30 bg-amber-500/10', low: 'text-cyan-300 border-cyan-500/30 bg-cyan-500/10' }[sev] || 'text-slate-400';
+}
+
+function confidenceBadge(label) {
+  return { high: 'text-emerald-400 border-emerald-500/30 bg-emerald-500/10', medium: 'text-amber-400 border-amber-500/30 bg-amber-500/10', low: 'text-rose-400 border-rose-500/30 bg-rose-500/10' }[label] || 'text-slate-400';
+}
+
+function EvidenceList({ items = [] }) {
+  if (!items.length) return null;
+  return (
+    <ul className="mt-2 space-y-1">
+      {items.map((e, i) => (
+        <li key={i} className="flex items-start gap-2 text-sm text-slate-300">
+          <ChevronRight className="mt-0.5 h-3.5 w-3.5 shrink-0 text-cyan-500" />
+          <span>{e}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function RuleList({ items = [] }) {
+  if (!items.length) return null;
+  return (
+    <ol className="mt-2 space-y-2">
+      {items.map((item, i) => (
+        <li key={i} className="rounded-md border border-white/5 bg-slate-900/60 p-3 text-sm">
+          <div className="font-medium text-slate-100">{typeof item === 'string' ? item : item.rule}</div>
+          {item.reason && <p className="mt-1 text-slate-400">{item.reason}</p>}
+          {item.successMetric && (
+            <p className="mt-1 text-xs text-cyan-300">✓ Success: {item.successMetric}</p>
+          )}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function DiagnosisTab({ report }) {
+  const { confidence, playerArchetype, executiveSummary, priorityFocus, strengths = [], weaknesses = [] } = report;
+  return (
+    <div className="space-y-5">
+      {/* Archetype + Confidence Row */}
+      <div className="grid gap-4 md:grid-cols-2">
+        <div className="rounded-lg border border-cyan-500/30 bg-gradient-to-br from-cyan-950/50 to-slate-900/60 p-5">
+          <div className="mb-2 flex items-center gap-2">
+            <Star className="h-4 w-4 text-cyan-400" />
+            <span className="text-xs font-semibold uppercase text-cyan-400">Player Archetype</span>
+          </div>
+          <div className="text-xl font-bold text-white">{playerArchetype?.name}</div>
+          <p className="mt-2 text-sm leading-relaxed text-slate-300">{playerArchetype?.description}</p>
+          {playerArchetype?.evidence?.length > 0 && (
+            <EvidenceList items={playerArchetype.evidence.slice(0, 3)} />
+          )}
+        </div>
+        <div className="rounded-lg border border-white/10 bg-slate-950/60 p-5">
+          <div className="mb-2 flex items-center gap-2">
+            <Shield className="h-4 w-4 text-slate-400" />
+            <span className="text-xs font-semibold uppercase text-slate-400">Report Confidence</span>
+          </div>
+          <div className="flex items-center gap-3">
+            <div className="text-3xl font-bold text-white">{confidence?.score}</div>
+            <Badge variant="outline" className={confidenceBadge(confidence?.label)}>
+              {confidence?.label?.toUpperCase()}
+            </Badge>
+          </div>
+          <p className="mt-2 text-sm text-slate-400">{confidence?.reason}</p>
+        </div>
+      </div>
+
+      {/* Executive Summary */}
+      <div className="rounded-lg border border-amber-500/20 bg-amber-950/20 p-5">
+        <div className="mb-3 flex items-center gap-2">
+          <Zap className="h-4 w-4 text-amber-400" />
+          <span className="text-sm font-semibold text-amber-400">Diagnosis</span>
+        </div>
+        <p className="text-lg font-semibold text-white">{executiveSummary?.oneLineDiagnosis}</p>
+        <div className="mt-4 grid gap-3 md:grid-cols-3">
+          {[
+            { label: 'Main LP Leak', value: executiveSummary?.mainLPLeak, color: 'text-rose-300' },
+            { label: 'Biggest Strength', value: executiveSummary?.biggestStrength, color: 'text-emerald-300' },
+            { label: 'Fastest Improvement', value: executiveSummary?.fastestImprovement, color: 'text-cyan-300' },
+          ].map(({ label, value, color }) => (
+            <div key={label} className="rounded-md border border-white/5 bg-slate-900/60 p-3">
+              <div className="text-xs font-semibold uppercase text-slate-500">{label}</div>
+              <p className={`mt-1 text-sm font-medium ${color}`}>{value}</p>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Priority Focus */}
+      <div className="rounded-lg border border-rose-500/30 bg-rose-950/20 p-5">
+        <div className="mb-3 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Target className="h-4 w-4 text-rose-400" />
+            <span className="text-sm font-semibold text-rose-400">Primary Focus</span>
+          </div>
+          <Badge variant="outline" className="border-rose-500/30 text-rose-300">#1 LP Impact</Badge>
+        </div>
+        <div className="text-lg font-bold text-white">{priorityFocus?.title}</div>
+        <p className="mt-2 text-sm text-slate-300">{priorityFocus?.whyItMatters}</p>
+        {priorityFocus?.evidence?.length > 0 && (
+          <EvidenceList items={priorityFocus.evidence} />
+        )}
+        {priorityFocus?.howToFix?.length > 0 && (
+          <div className="mt-3">
+            <div className="mb-2 text-xs font-semibold uppercase text-cyan-400">How to fix</div>
+            <RuleList items={priorityFocus.howToFix} />
+          </div>
+        )}
+        {priorityFocus?.successMetric && (
+          <div className="mt-3 rounded-md border border-emerald-500/20 bg-emerald-500/10 p-2 text-sm text-emerald-300">
+            ✓ Success metric: {priorityFocus.successMetric}
+          </div>
+        )}
+      </div>
+
+      {/* Strengths + Weaknesses */}
+      <div className="grid gap-4 md:grid-cols-2">
+        <div>
+          <div className="mb-2 text-xs font-semibold uppercase text-emerald-400">Strengths</div>
+          <div className="space-y-2">
+            {strengths.slice(0, 3).map((s, i) => (
+              <div key={i} className="rounded-md border border-emerald-500/20 bg-emerald-500/5 p-3 text-sm">
+                <div className="font-medium text-emerald-300">{s.title}</div>
+                <p className="mt-1 text-slate-300">{s.evidence}</p>
+                {s.howToExploit && <p className="mt-1 text-xs text-slate-400">Exploit: {s.howToExploit}</p>}
+              </div>
+            ))}
+          </div>
+        </div>
+        <div>
+          <div className="mb-2 text-xs font-semibold uppercase text-rose-400">Weaknesses</div>
+          <div className="space-y-2">
+            {weaknesses.slice(0, 3).map((w, i) => (
+              <div key={i} className="rounded-md border border-rose-500/20 bg-rose-500/5 p-3 text-sm">
+                <div className="flex items-center gap-2">
+                  <span className="font-medium text-rose-300">{w.title}</span>
+                  <Badge variant="outline" className={severityColor(w.severity)}>{w.severity}</Badge>
+                </div>
+                <p className="mt-1 text-slate-300">{w.evidence}</p>
+                <p className="mt-1 text-xs text-amber-300">{w.fix}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* Coach Verdict */}
+      <div className="rounded-lg border border-cyan-500/30 bg-gradient-to-r from-cyan-950/30 to-blue-950/30 p-5">
+        <div className="mb-2 flex items-center gap-2">
+          <Brain className="h-4 w-4 text-cyan-400" />
+          <span className="text-sm font-semibold text-cyan-400">Coach Verdict</span>
+        </div>
+        <p className="text-sm leading-relaxed text-slate-200">{report.coachVerdict}</p>
+      </div>
+    </div>
+  );
+}
+
+function GamePhasesTab({ report }) {
+  const { phaseAnalysis } = report;
+  const phases = [
+    { key: 'earlyGame', label: 'Early Game', icon: <Swords className="h-4 w-4 text-cyan-400" />, data: phaseAnalysis?.earlyGame },
+    { key: 'midGame', label: 'Mid Game', icon: <Activity className="h-4 w-4 text-amber-400" />, data: phaseAnalysis?.midGame },
+    { key: 'lateGame', label: 'Late Game', icon: <TrendingDown className="h-4 w-4 text-rose-400" />, data: phaseAnalysis?.lateGame },
+  ];
+
+  return (
+    <div className="space-y-4">
+      {phases.map(({ key, label, icon, data }) => (
+        <div key={key} className="rounded-lg border border-white/10 bg-slate-950/50 p-5">
+          <div className="mb-4 flex flex-wrap items-center gap-3">
+            {icon}
+            <span className="font-semibold text-slate-100">{label}</span>
+            <Badge variant="outline" className={gradeColor(data?.grade)}>Grade: {data?.grade}</Badge>
+            {data?.winRate != null && (
+              <Badge variant="outline" className={data.winRate >= 50 ? 'text-emerald-400' : 'text-rose-400'}>
+                {data.winRate}% WR
+              </Badge>
+            )}
+          </div>
+          <p className="text-sm leading-relaxed text-slate-300">{data?.diagnosis}</p>
+          {data?.evidence?.length > 0 && (
+            <div className="mt-3">
+              <div className="mb-1 text-xs font-semibold uppercase text-slate-500">Evidence</div>
+              <EvidenceList items={data.evidence} />
+            </div>
+          )}
+          {data?.action && (
+            <div className="mt-3 rounded-md border border-cyan-500/20 bg-cyan-500/10 p-3">
+              <div className="mb-1 text-xs font-semibold uppercase text-cyan-400">Action</div>
+              <p className="text-sm text-cyan-200">{data.action}</p>
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ChampionPoolTab({ report }) {
+  const { championPool } = report;
+  const sections = [
+    {
+      label: 'Core Picks', color: 'text-emerald-400', borderColor: 'border-emerald-500/20 bg-emerald-500/5',
+      items: championPool?.corePicks ?? [],
+      render: (c, i) => (
+        <div key={i} className="rounded-md border border-emerald-500/20 bg-emerald-500/5 p-3 text-sm">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold text-emerald-300">{c.champion}</span>
+            <Badge variant="outline" className="border-cyan-500/30 text-cyan-300">{c.role}</Badge>
+          </div>
+          <p className="mt-1 text-slate-300">{c.reason}</p>
+          {c.specificRule && <p className="mt-1 text-xs text-cyan-200">Rule: {c.specificRule}</p>}
+        </div>
+      ),
+    },
+    {
+      label: 'Test Picks', color: 'text-amber-400', borderColor: 'border-amber-500/20 bg-amber-500/5',
+      items: championPool?.testPicks ?? [],
+      render: (c, i) => (
+        <div key={i} className="rounded-md border border-amber-500/20 bg-amber-500/5 p-3 text-sm">
+          <span className="font-semibold text-amber-300">{c.champion}</span>
+          <p className="mt-1 text-slate-300">{c.reason}</p>
+          {c.conditionToKeep && <p className="mt-1 text-xs text-amber-200">Keep if: {c.conditionToKeep}</p>}
+        </div>
+      ),
+    },
+    {
+      label: 'Drop for Now', color: 'text-rose-400', borderColor: 'border-rose-500/20 bg-rose-500/5',
+      items: championPool?.dropForNow ?? [],
+      render: (c, i) => (
+        <div key={i} className="rounded-md border border-rose-500/20 bg-rose-500/5 p-3 text-sm">
+          <span className="font-semibold text-rose-300">{c.champion}</span>
+          <p className="mt-1 text-slate-300">{c.reason}</p>
+          {c.whenToReintroduce && <p className="mt-1 text-xs text-slate-400">Reintroduce when: {c.whenToReintroduce}</p>}
+        </div>
+      ),
+    },
+  ];
+
+  return (
+    <div className="space-y-5">
+      <div className="rounded-md border border-cyan-500/20 bg-cyan-500/10 p-3 text-sm text-cyan-200">
+        Recommended pool size: <strong>{championPool?.recommendedPoolSize ?? 2}</strong> champions for ranked focus
+      </div>
+      {sections.map(({ label, color, items, render }) => items.length > 0 && (
+        <div key={label}>
+          <div className={`mb-2 text-xs font-semibold uppercase ${color}`}>{label}</div>
+          <div className="space-y-2">{items.map(render)}</div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function TrainingPlanTab({ report }) {
+  const { trainingPlan, doNotFocusOnYet } = report;
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <div className="mb-3 flex items-center gap-2">
+          <CheckSquare className="h-4 w-4 text-cyan-400" />
+          <span className="font-semibold text-slate-100">Next 10 Games — Rules</span>
+        </div>
+        <RuleList items={trainingPlan?.next10Games ?? []} />
+      </div>
+
+      {trainingPlan?.next30Days?.length > 0 && (
+        <div>
+          <div className="mb-3 flex items-center gap-2">
+            <Layers className="h-4 w-4 text-amber-400" />
+            <span className="font-semibold text-slate-100">30-Day Routine</span>
+          </div>
+          <div className="space-y-3">
+            {trainingPlan.next30Days.map((item, i) => (
+              <div key={i} className="rounded-md border border-white/5 bg-slate-900/60 p-4 text-sm">
+                <div className="font-semibold text-amber-300">{item.focus}</div>
+                <p className="mt-1 text-slate-300">{item.routine}</p>
+                {item.target && <p className="mt-1 text-xs text-emerald-300">Target: {item.target}</p>}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {doNotFocusOnYet && (
+        <div className="rounded-md border border-slate-500/20 bg-slate-800/40 p-4 text-sm">
+          <div className="mb-1 text-xs font-semibold uppercase text-slate-500">Do Not Focus On Yet</div>
+          <div className="font-medium text-slate-300">{doNotFocusOnYet.topic}</div>
+          <p className="mt-1 text-slate-500">{doNotFocusOnYet.reason}</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MatchReviewTab({ report }) {
+  const { matchReviewChecklist = [], roleAnalysis } = report;
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <div className="mb-3 flex items-center gap-2">
+          <BookOpen className="h-4 w-4 text-cyan-400" />
+          <span className="font-semibold text-slate-100">Replay Review Checklist</span>
+        </div>
+        <div className="space-y-2">
+          {matchReviewChecklist.map((item, i) => (
+            <div key={i} className="flex items-start gap-3 rounded-md border border-white/5 bg-slate-900/60 p-3 text-sm">
+              <div className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border border-cyan-500/40 text-[10px] text-cyan-400 font-bold">
+                {i + 1}
+              </div>
+              <span className="text-slate-300">{item}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {roleAnalysis && (
+        <div className="rounded-lg border border-white/10 bg-slate-950/50 p-4">
+          <div className="mb-3 text-xs font-semibold uppercase text-slate-400">Role Analysis</div>
+          <p className="mb-3 text-sm text-slate-300">{roleAnalysis.reasoning}</p>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-white/5 text-xs uppercase text-slate-500">
+                  <th className="pb-2 text-left">Role</th>
+                  <th className="pb-2 text-right">Games</th>
+                  <th className="pb-2 text-right">WR%</th>
+                  <th className="pb-2 text-right">KDA</th>
+                  <th className="pb-2 text-right">Deaths</th>
+                  <th className="pb-2 text-left pl-3">Verdict</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/5">
+                {(roleAnalysis.roleTable ?? []).map((row, i) => (
+                  <tr key={i} className="text-slate-300">
+                    <td className="py-2 font-medium">{row.role}</td>
+                    <td className="py-2 text-right">{row.games}</td>
+                    <td className={`py-2 text-right ${row.winRate >= 55 ? 'text-emerald-400' : row.winRate <= 40 ? 'text-rose-400' : ''}`}>
+                      {row.winRate != null ? `${row.winRate}%` : '—'}
+                    </td>
+                    <td className="py-2 text-right">{row.avgKDA ?? '—'}</td>
+                    <td className="py-2 text-right">{row.avgDeaths ?? '—'}</td>
+                    <td className="py-2 pl-3 text-xs text-slate-400">{row.verdict}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DrCoachCard({ report, loading, onGenerate, matchCount }) {
+  return (
+    <Card className="border-indigo-500/30 bg-gradient-to-br from-indigo-950/40 via-slate-900/60 to-slate-900/50 lg:col-span-3">
+      <CardHeader>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <CardTitle className="flex items-center gap-2 text-lg">
+              <Brain className="h-5 w-5 text-indigo-400" />
+              DR Coach
+              <Badge variant="outline" className="border-indigo-500/30 text-indigo-300 text-xs">Premium</Badge>
+            </CardTitle>
+            <CardDescription>
+              Advanced coaching engine — diagnoses patterns across {matchCount} recent ranked games using Claude AI
+            </CardDescription>
+          </div>
+          {!report && (
+            <Button
+              onClick={onGenerate}
+              disabled={loading}
+              className="gap-2 bg-gradient-to-r from-indigo-500 to-blue-600 hover:from-indigo-400 hover:to-blue-500"
+            >
+              {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+              {loading ? 'Analyzing...' : 'Generate DR Coach Report'}
+            </Button>
+          )}
+          {report && (
+            <Button
+              onClick={onGenerate}
+              disabled={loading}
+              variant="outline"
+              className="gap-2 border-indigo-500/30 text-indigo-300 hover:bg-indigo-500/10"
+            >
+              {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+              {loading ? 'Re-analyzing...' : 'Regenerate Report'}
+            </Button>
+          )}
+        </div>
+      </CardHeader>
+
+      {!report && !loading && (
+        <CardContent>
+          <div className="rounded-lg border border-indigo-500/20 bg-indigo-500/5 p-6 text-center">
+            <Brain className="mx-auto mb-3 h-10 w-10 text-indigo-400 opacity-60" />
+            <p className="text-sm text-slate-400">
+              DR Coach analyzes your role patterns, champion pool, death profile, consistency, and game phase performance — then gives you a specific, evidence-based training plan.
+            </p>
+          </div>
+        </CardContent>
+      )}
+
+      {loading && (
+        <CardContent>
+          <div className="flex flex-col items-center gap-3 py-10">
+            <Loader2 className="h-8 w-8 animate-spin text-indigo-400" />
+            <p className="text-sm text-slate-400">Analyzing {matchCount} games and building your coaching report...</p>
+          </div>
+        </CardContent>
+      )}
+
+      {report && !loading && (
+        <CardContent>
+          <Tabs defaultValue="diagnosis" className="w-full">
+            <TabsList className="flex h-auto flex-wrap justify-start gap-1 bg-slate-900/60">
+              <TabsTrigger value="diagnosis" className="gap-1.5 text-xs"><Zap className="h-3.5 w-3.5" />Diagnosis</TabsTrigger>
+              <TabsTrigger value="phases" className="gap-1.5 text-xs"><Activity className="h-3.5 w-3.5" />Game Phases</TabsTrigger>
+              <TabsTrigger value="champions" className="gap-1.5 text-xs"><Swords className="h-3.5 w-3.5" />Champion Pool</TabsTrigger>
+              <TabsTrigger value="training" className="gap-1.5 text-xs"><CheckSquare className="h-3.5 w-3.5" />Training Plan</TabsTrigger>
+              <TabsTrigger value="review" className="gap-1.5 text-xs"><BookOpen className="h-3.5 w-3.5" />Match Review</TabsTrigger>
+            </TabsList>
+            <TabsContent value="diagnosis" className="mt-4"><DiagnosisTab report={report} /></TabsContent>
+            <TabsContent value="phases" className="mt-4"><GamePhasesTab report={report} /></TabsContent>
+            <TabsContent value="champions" className="mt-4"><ChampionPoolTab report={report} /></TabsContent>
+            <TabsContent value="training" className="mt-4"><TrainingPlanTab report={report} /></TabsContent>
+            <TabsContent value="review" className="mt-4"><MatchReviewTab report={report} /></TabsContent>
+          </Tabs>
+        </CardContent>
+      )}
+    </Card>
   );
 }

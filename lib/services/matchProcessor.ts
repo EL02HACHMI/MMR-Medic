@@ -9,9 +9,17 @@ import type {
   TimelineContext,
 } from './analyticsTypes';
 import { buildAiCoachInput, buildAiCoachSummary } from './aiCoachService';
+import { enrichMistakesWithDecisionEngine } from './decisionEngineService';
 import { analyzeDeaths, deathPatternAdvice, summarizeDeathForMistake } from './deathAnalyzer';
+import { segmentEncounters } from './encounterSegmentationService';
 import { evaluateGoldEfficiency } from './goldEfficiencyService';
 import { analyzeObjectiveTrades, detectKillChaseTrades, objectiveSummary } from './objectiveAnalyzer';
+import {
+  buildCoachingInsights,
+  buildPlayerProfile,
+  mineRecurringPatterns,
+  rateSkill,
+} from './playerModelingService';
 import { detectTeamfights, teamfightSummary } from './teamfightAnalyzer';
 import {
   buildTimelineContext,
@@ -248,9 +256,66 @@ export function processMatchAnalysis(input: AnalyticsInput): AdvancedMatchAnalys
   const goldEfficiency = evaluateGoldEfficiency(ctx, fights);
   const roleScore = scoreRolePerformance(ctx, lanePhase, visionReview, deaths, fights, objectiveTrades, goldEfficiency.score);
   const targetDeaths = deaths.filter(d => d.victim.puuid === input.targetPuuid);
-  const topMistakes = prioritizeMistakes({ deaths, trades: objectiveTrades, momentumShifts, fights, targetPuuid: input.targetPuuid });
+  const topMistakes = enrichMistakesWithDecisionEngine({
+    ctx,
+    mistakes: prioritizeMistakes({ deaths, trades: objectiveTrades, momentumShifts, fights, targetPuuid: input.targetPuuid }),
+    winProbability: winProbabilityByMinute,
+    deaths,
+    trades: objectiveTrades,
+    momentumShifts,
+  });
   const weaknesses = recurringWeaknesses(targetDeaths, objectiveTrades, lanePhase, visionReview);
   const targetRef = playerRef(ctx.target);
+  const performanceScore = Math.round(clamp(
+    roleScore.score * 0.38
+    + lanePhase.laneScore * 0.15
+    + visionReview.visionQualityScore * 0.12
+    + goldEfficiency.score * 0.15
+    + (100 - Math.min(100, targetDeaths.reduce((sum, d) => sum + d.impactScore, 0) / Math.max(1, targetDeaths.length || 1))) * 0.12
+    + (fights[0]?.playerContributionScore || 50) * 0.08,
+    0,
+    100,
+  ));
+  const encounterSegments = segmentEncounters({
+    ctx,
+    fights,
+    trades: objectiveTrades,
+    deaths,
+  });
+  const playerProfile = buildPlayerProfile({
+    ctx,
+    deaths,
+    trades: objectiveTrades,
+    lane: lanePhase,
+    vision: visionReview,
+    fights,
+    topMistakes,
+    recurringWeaknesses: weaknesses,
+  });
+  const recurringPatterns = mineRecurringPatterns({
+    ctx,
+    deaths,
+    trades: objectiveTrades,
+    fights,
+    mistakes: topMistakes,
+  });
+  const skillRating = rateSkill({
+    rank: input.rank,
+    performanceScore,
+    roleScore,
+    lane: lanePhase,
+    vision: visionReview,
+    gold: goldEfficiency,
+    mistakes: topMistakes,
+  });
+  const insights = buildCoachingInsights({
+    playerProfile,
+    recurringPatterns,
+    encounterSegments,
+    skillRating,
+    topMistakes,
+    improvementFocusFallback: weaknesses,
+  });
 
   const partial: Partial<AdvancedMatchAnalysis> = {
     biggestPositiveSwings,
@@ -261,6 +326,10 @@ export function processMatchAnalysis(input: AnalyticsInput): AdvancedMatchAnalys
     deathReview: { allDeaths: deaths, targetDeaths },
     objectiveReview: { trades: objectiveTrades, summary: objectiveSummary(objectiveTrades) },
     recurringWeaknesses: weaknesses,
+    encounterSegments,
+    playerProfile,
+    recurringPatterns,
+    insights,
   };
   const aiCoachInput = buildAiCoachInput({
     ctx,
@@ -272,17 +341,6 @@ export function processMatchAnalysis(input: AnalyticsInput): AdvancedMatchAnalys
     rank: input.rank,
   });
   const aiCoachSummary = buildAiCoachSummary(aiCoachInput);
-
-  const performanceScore = Math.round(clamp(
-    roleScore.score * 0.38
-    + lanePhase.laneScore * 0.15
-    + visionReview.visionQualityScore * 0.12
-    + goldEfficiency.score * 0.15
-    + (100 - Math.min(100, targetDeaths.reduce((sum, d) => sum + d.impactScore, 0) / Math.max(1, targetDeaths.length || 1))) * 0.12
-    + (fights[0]?.playerContributionScore || 50) * 0.08,
-    0,
-    100,
-  ));
 
   return {
     version: '1.0.0',
@@ -319,6 +377,10 @@ export function processMatchAnalysis(input: AnalyticsInput): AdvancedMatchAnalys
     goldEfficiency,
     topMistakes,
     recurringWeaknesses: weaknesses,
+    encounterSegments,
+    playerProfile,
+    recurringPatterns,
+    insights,
     aiCoachInput,
     aiCoachSummary,
     fallbackNotes,
@@ -346,6 +408,10 @@ export function compactAnalysisForStorage(analysis: AdvancedMatchAnalysis): Reco
     itemBuildReview: analysis.itemBuildReview,
     topMistakes: analysis.topMistakes,
     recurringWeaknesses: analysis.recurringWeaknesses,
+    encounterSegments: analysis.encounterSegments,
+    playerProfile: analysis.playerProfile,
+    recurringPatterns: analysis.recurringPatterns,
+    insights: analysis.insights,
     aiCoachInput: analysis.aiCoachInput,
     aiCoachSummary: analysis.aiCoachSummary,
     fallbackNotes: analysis.fallbackNotes,
